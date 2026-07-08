@@ -1,0 +1,165 @@
+{
+  "canvas": {
+    "width": 400,
+    "height": 666
+  },
+  "bounds_convention": "Half-open [left, top, right, bottom] pixel rectangles, including all nonzero alpha pixels. Pixel width = right-left; height = bottom-top.",
+  "assets": {
+    "overhead-gantry": {
+      "file": "overhead-gantry.svg",
+      "preview": "overhead-gantry.png",
+      "bounds": [
+        20,
+        158,
+        380,
+        504
+      ],
+      "components": {
+        "support-posts": [
+          20,
+          168,
+          380,
+          504
+        ],
+        "crossbeam": [
+          22,
+          158,
+          378,
+          184
+        ],
+        "panel-hangers": [
+          92,
+          177,
+          308,
+          209
+        ],
+        "left-blank-panel": [
+          53,
+          197,
+          193,
+          295
+        ],
+        "right-blank-panel": [
+          207,
+          197,
+          347,
+          295
+        ]
+      }
+    },
+    "roadside-sign": {
+      "file": "roadside-sign.svg",
+      "preview": "roadside-sign.png",
+      "bounds": [
+        82,
+        173,
+        318,
+        506
+      ],
+      "components": {
+        "support-posts": [
+          135,
+          247,
+          265,
+          506
+        ],
+        "blank-panel": [
+          82,
+          173,
+          318,
+          297
+        ]
+      }
+    },
+    "blank-panel": {
+      "file": "blank-panel.svg",
+      "preview": "blank-panel.png",
+      "bounds": [
+        49,
+        179,
+        351,
+        323
+      ],
+      "components": {
+        "blank-panel": [
+          49,
+          179,
+          351,
+          323
+        ]
+      }
+    },
+    "lane-arrow-straight": {
+      "file": "lane-arrow-straight.svg",
+      "preview": "lane-arrow-straight.png",
+      "bounds": [
+        156,
+        309,
+        244,
+        499
+      ],
+      "components": {
+        "glyph-depth": [
+          156,
+          312,
+          244,
+          499
+        ],
+        "lane-arrow": [
+          156,
+          309,
+          244,
+          496
+        ]
+      }
+    },
+    "lane-arrow-left": {
+      "file": "lane-arrow-left.svg",
+      "preview": "lane-arrow-left.png",
+      "bounds": [
+        77,
+        310,
+        217,
+        499
+      ],
+      "components": {
+        "glyph-depth": [
+          77,
+          313,
+          217,
+          499
+        ],
+        "lane-arrow": [
+          77,
+          310,
+          217,
+          496
+        ]
+      }
+    },
+    "lane-arrow-right": {
+      "file": "lane-arrow-right.svg",
+      "preview": "lane-arrow-right.png",
+      "bounds": [
+        183,
+        310,
+        323,
+        499
+      ],
+      "components": {
+        "glyph-depth": [
+          183,
+          313,
+          323,
+          499
+        ],
+        "lane-arrow": [
+          183,
+          310,
+          323,
+          496
+        ]
+      }
+    }
+  }
+}

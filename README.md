@@ -1,0 +1,52 @@
+# open-sync-maps
+
+An open-source reverse-engineering and map-compilation toolchain that compiles OpenStreetMap (OSM) extracts into navigation SD card databases for **Ford SYNC 2 / MyFord Touch (Gen 2 / Wolverine)** head units.
+
+## Current Capabilities
+
+The compiler, binary codecs, and Kaitai Struct specifications are consolidated in [`java/`](java/) and [`schemas/`](schemas/):
+
+- **End-to-end OSM → SD card compilation** (`CardCompilerPipeline`): ingests `.osm` / `.osm.pbf` (in-memory or RocksDB-backed for large regions) and emits a complete SYNC 2 SD card tree.
+- **Minimap rendering**: compiles all 12 quadtree `.mmd` pyramid levels (`D1_L2_0.mmd`, `D1_L4_0.mmd`–`D1_L14_0.mmd`) with road hierarchy, land cover, water, buildings, and UTF-8 labels.
+- **Routing & turn-by-turn guidance**: compiles `lmore_data/` (`second_index.binary`, `data.binary0..N`, `shapes_points.binary`, `shapes_attribute.binary`, `cached_shape_point.binary`, `shortcuts.binary`, `shortcuts_index.binary`, `common_data.binary`, `tables.binary`, `adas.binary`) and `Data/shortcut_weight/*_weight.binary` with turn restrictions, roundabouts, and route shields.
+- **Address search**: compiles `Data/ac/ac.bin` with country/state/city/street tries, intersections, and Group 13 house-number points.
+- **POI search**: compiles `Data/tmdb/` across `NA` (`nauc`), `EU` (`eu`), and `ANZ` (`anz`) dialects (`poi_data_*.tmdb`, per-locale `*.tmdb`, `poi_*_speller_*.index`, `poi_*.dict`, `category_tree_wolverine_*.map`).
+- **Verification**: Wake County, NC routing, POI search, address search, and turn-by-turn guidance have been verified end-to-end in the CERF WinCE emulator; all 35 binary formats are specified in [`schemas/`](schemas/) and tested against donor corpora (`A4`, `A12`, `F11`, `K8`).
+
+## Build & CLI Quickstart
+
+Requires Java 21+ and Gradle (or the Gradle wrapper/installation in your environment):
+
+```bash
+gradle -p java test installDist
+java/build/install/open-sync-maps-kaitai/bin/open-sync-maps-kaitai --help
+```
+
+CLI subcommands (`org.opensyncmaps.compiler.cli.OpenSyncMapsCli`):
+
+| Subcommand | Purpose |
+| --- | --- |
+| `compile` | Compile an `.osm` / `.osm.pbf` extract into a SYNC 2 SD card directory (`--rocksdb` / `--streaming` supported). |
+| `merge` | Merge proprietary donor assets (`Nuance`, `Gracenote`, `Data/junction`, `Data/Landmark`, etc.) with compiled map data and write `SdCard.key`. |
+| `gen-key` | Generate a standalone 256-byte `SdCard.key` for a target SD card's hex CID PSN (`--psn <hex>`). |
+| `inspect-poi` | Inspect `poi_in_state_speller_*.index` and `category_tree_wolverine_*.map` entries as JSON. |
+| `semantics-check` | Audit OSM routing semantics against passenger-car rules and write `report.json` / `summary.txt`. |
+
+See [docs/guides/compiling-a-card.md](docs/guides/compiling-a-card.md) for full CLI flags and examples, and [docs/README.md](docs/README.md) for the full documentation index.
+
+## Known Hardware Limitation: `SdCard.key` and Card CID
+
+Ford SYNC 2 head units reject any SD card without a valid `SdCard.key` at the card root. `SdCard.key` is a 256-byte RSA-2048/PKCS#1 v1.5 ciphertext of the card's decimal **Product Serial Number (PSN)** from its internal CID register.
+
+**Standard USB card readers cannot read the SD CID register** on Windows, macOS, or Linux because USB Mass Storage bridges do not expose raw SD commands. Reading the CID requires a native SD host controller:
+- A laptop with a direct PCIe/MMC built-in SD slot (`/sys/block/mmcblk*/device/cid` on Linux),
+- An Android device, or
+- A microcontroller (e.g., Arduino/ESP32) wired to an SD breakout over SPI.
+
+See [docs/architecture/sd-card-layout.md](docs/architecture/sd-card-layout.md#sdcardkey-cid-binding) for details.
+
+## Legal & Scope Notes
+
+- This repository tracks **original** research notes, Kaitai Struct schemas, and map-compilation software. It does **not** contain and must **never** contain Ford/Telenav copyrighted binaries, DLLs, or official map data (local scratch copies under `samples/` are gitignored).
+- The goal is interoperability with hardware you own using independently produced OpenStreetMap data—not distribution of Ford/Telenav IP.
+- Format documentation is derived from static analysis of official SYNC 2 update packages (e.g., `EA5T-14D544-BA`) and donor card layouts. No encryption is broken; `SdCard.key` uses standard RSA public-key encryption with the head unit's embedded public modulus.

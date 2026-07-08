@@ -1,0 +1,4 @@
+[WRESOURCES Information]
+Build Number: WRESOURCES-OSM-OPENGRAPHICS-1.0.0-20261129162059
+Compiler Version: 1.0.0
+Data absolute path: open-sync-maps/assets/sd-card/Data/Images
