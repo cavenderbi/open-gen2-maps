@@ -1,0 +1,18 @@
+# Never commit Ford/Telenav copyrighted binaries or map data.
+# Drop local copies of official update packages / extracted contents here for
+# convenience during analysis - this folder is ignored.
+# No trailing slash on purpose: `/samples/` matches only a real directory,
+# so a SYMLINK named `samples` - which is what a git worktree gets, pointing
+# back at the main checkout - showed up as untracked and `git add` would
+# have taken it. Without the slash this covers both.
+/samples
+
+# build outputs
+*.exe
+*.dll
+*.obj
+bin/
+obj/
+__pycache__
+.gradle/
+build/
