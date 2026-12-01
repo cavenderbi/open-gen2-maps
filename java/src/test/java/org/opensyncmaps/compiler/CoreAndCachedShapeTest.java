@@ -16,9 +16,6 @@ import org.opensyncmaps.kaitai.Bigend128U;
 import org.opensyncmaps.kaitai.LmoreCachedShapePoint;
 import org.opensyncmaps.kaitai.LmoreTables;
 
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -27,7 +24,6 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class CoreAndCachedShapeTest {
-    private static final Path A4_LMORE = Path.of("/home/cavenderbi/cerf/build/research/nav-a4-card/NO NAME/Data/lmore_data");
 
     @Test
     void testBigend128MatchesKaitai() {
@@ -64,7 +60,7 @@ class CoreAndCachedShapeTest {
     }
 
     @Test
-    void testHuffmanTableAndSymbolBuilderAgainstDonor() throws Exception {
+    void testHuffmanTableAndSymbolBuilder() throws Exception {
         LmoreTables defaultTables = LmoreTablesBuilder.buildDefaultTables();
         defaultTables._check();
         ByteBufferKaitaiStream out = new ByteBufferKaitaiStream(4096);
@@ -73,11 +69,9 @@ class CoreAndCachedShapeTest {
         reparsed._read();
         assertEquals(5, reparsed.tables().size());
 
-        // Round-trip every symbol from donor A4 Tables 0..4 and rebuild canonical Table 0
-        LmoreTables donor = new LmoreTables(new ByteBufferKaitaiStream(A4_LMORE.resolve("tables.binary").toString()));
-        donor._read();
+        // Round-trip every symbol from default Tables 0..4 and rebuild canonical Table 0
         for (int ti = 0; ti < 5; ti++) {
-            CanonicalHuffmanTable tbl = CanonicalHuffmanTable.fromKaitai(donor.tables().get(ti));
+            CanonicalHuffmanTable tbl = CanonicalHuffmanTable.fromKaitai(reparsed.tables().get(ti));
             for (int si = 0; si < tbl.symbolCount(); si++) {
                 if (si == tbl.sentinelIndex()) {
                     CanonicalHuffmanTable.EncodedCode c = tbl.encodeSentinel();
@@ -91,8 +85,8 @@ class CoreAndCachedShapeTest {
             }
         }
 
-        // Verify TableSymbol decode/encode on every A4 Table 0 entry
-        CanonicalHuffmanTable t0 = CanonicalHuffmanTable.fromKaitai(donor.tables().get(0));
+        // Verify TableSymbol decode/encode on every Table 0 entry
+        CanonicalHuffmanTable t0 = CanonicalHuffmanTable.fromKaitai(reparsed.tables().get(0));
         List<CanonicalHuffmanTable.SymbolFreq> rebuiltEntries = new ArrayList<>();
         for (int i = 0; i < t0.symbolCount(); i++) {
             byte[] raw = t0.symbol(i);
@@ -130,26 +124,17 @@ class CoreAndCachedShapeTest {
     }
 
     @Test
-    void testCachedShapePointDonorAndSampler() throws Exception {
-        byte[] all = Files.readAllBytes(A4_LMORE.resolve("cached_shape_point.binary"));
-        int pos = 0;
-        int checked = 0;
-        while (checked < 50 && pos + 4 <= all.length) {
-            int streamLen = ByteBuffer.wrap(all, pos, 2).order(ByteOrder.LITTLE_ENDIAN).getShort() & 0xffff;
-            if (pos + 4 + streamLen > all.length) {
-                break;
-            }
-            byte[] slice = Arrays.copyOfRange(all, pos, pos + 4 + streamLen);
-            LmoreCachedShapePoint orig = new LmoreCachedShapePoint(new ByteBufferKaitaiStream(slice));
-            orig._read();
-            List<CachedShapePointCodec.PointE5> pts = CachedShapePointCodec.decode(orig, false);
-            LmoreCachedShapePoint rebuilt = CachedShapePointCodec.buildRecord(
-                    pts, (int) orig.stream().baseLat(), (int) orig.stream().baseLon(), false);
-            assertArrayEquals(slice, CachedShapePointCodec.serializeRecord(rebuilt));
-            pos += 4 + streamLen;
-            checked++;
-        }
-        assertTrue(checked > 0);
+    void testCachedShapePointRoundTripAndSampler() throws Exception {
+        List<CachedShapePointCodec.PointE5> shortPoly = List.of(
+                new CachedShapePointCodec.PointE5(3578000, -7864000),
+                new CachedShapePointCodec.PointE5(3578120, -7863850),
+                new CachedShapePointCodec.PointE5(3578300, -7863700)
+        );
+        LmoreCachedShapePoint built = CachedShapePointCodec.buildRecord(shortPoly, 3578000, -7864000, false);
+        byte[] serialized = CachedShapePointCodec.serializeRecord(built);
+        LmoreCachedShapePoint orig = new LmoreCachedShapePoint(new ByteBufferKaitaiStream(serialized));
+        orig._read();
+        assertEquals(shortPoly, CachedShapePointCodec.decode(orig, false));
 
         // Synthetic 15 km polyline (> 9,999 m threshold)
         List<CachedShapePointCodec.PointE5> poly = new ArrayList<>();

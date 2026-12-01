@@ -3292,6 +3292,9 @@ public final class LmoreShapesAndIndexBuilder {
             }
         }
         List<OsmInputReader.FixedPoint> poly = assemblePolyline(edge, traverseForward, edgeCache, segments);
+        if (poly.size() < 2) {
+            return 0;
+        }
         int ownerB = bearing7(poly.get(0), poly.get(1));
         int oppB = bearing7(poly.get(poly.size() - 1), poly.get(poly.size() - 2));
         return (ownerB << 8) | oppB;
