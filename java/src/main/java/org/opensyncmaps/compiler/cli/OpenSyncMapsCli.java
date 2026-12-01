@@ -52,6 +52,7 @@ public final class OpenSyncMapsCli {
             switch (args[i]) {
                 case "--osm" -> cfg.osmInput = Path.of(requireVal(args, ++i, "--osm"));
                 case "--out" -> cfg.outputCardRoot = Path.of(requireVal(args, ++i, "--out"));
+                case "--assets" -> cfg.assetsDir = Path.of(requireVal(args, ++i, "--assets"));
                 case "--clip" -> cfg.clipGeoJson = Path.of(requireVal(args, ++i, "--clip"));
                 case "--region" -> cfg.region = requireVal(args, ++i, "--region");
                 case "--subregion" -> cfg.subRegion = requireVal(args, ++i, "--subregion");
@@ -101,8 +102,10 @@ public final class OpenSyncMapsCli {
                 case "--compiled" -> opts.compiledRoot = Path.of(requireVal(args, ++i, "--compiled"));
                 case "--target" -> opts.targetRoot = Path.of(requireVal(args, ++i, "--target"));
                 case "--psn" -> opts.targetCidSerial = Long.parseUnsignedLong(stripHex(requireVal(args, ++i, "--psn")), 16);
+                case "--assets" -> opts.assetsRoot = Path.of(requireVal(args, ++i, "--assets"));
                 case "--keep-compiled-ac" -> opts.keepCompiledAc = true;
                 case "--keep-compiled-poi" -> opts.keepCompiledPoi = true;
+                case "--keep-donor-assets" -> opts.keepDonorAssets = true;
                 default -> {
                     System.err.println("Unknown merge option: " + args[i]);
                     return 2;
@@ -231,8 +234,8 @@ public final class OpenSyncMapsCli {
         System.out.println("""
                 open-sync-maps Java compiler CLI
                 Usage:
-                  compile         --osm <file> --out <dir> [--clip <geojson>] [--region NA|EU|ANZ] [--psn <hex>] [--rocksdb] [--streaming] [--no-shortcuts] [--strict-routing]
-                  merge           --donor <dir> --compiled <dir> --target <dir> --psn <hex> [--keep-compiled-ac] [--keep-compiled-poi]
+                  compile         --osm <file> --out <dir> [--assets <dir>] [--clip <geojson>] [--region NA|EU|ANZ] [--psn <hex>] [--rocksdb] [--streaming] [--no-shortcuts] [--strict-routing]
+                  merge           --donor <dir> --compiled <dir> --target <dir> --psn <hex> [--assets <dir>] [--keep-compiled-ac] [--keep-compiled-poi] [--keep-donor-assets]
                   gen-key         --psn <hex> [--out SdCard.key]
                   inspect-poi     --tmdb <dir> --category <id> [--state NC] [--lang ENG]
                   semantics-check --osm <file> [--clip <geojson>] [--region NA] [--report-dir <dir>] [--rocksdb]
