@@ -82,10 +82,11 @@ For large `.osm.pbf` files, pass `--rocksdb` and `--streaming` so node coordinat
 | `--report-dir <dir>` | `<out>.diagnostics` | Output directory for strict routing reports. |
 | `--minimap-leaf-target <n>` | `512` | Target features per minimap quadtree leaf. |
 | `--minimap-max-depth <n>` | `12` | Maximum minimap quadtree depth. |
+| `--assets <dir>` | auto-detected `assets/` | Override repository `assets/` directory (`Images/`, `junction/`) copied into `Data/`. |
 
 ## 4. Merge with a Donor Card (`merge`)
 
-To retain proprietary donor assets (`Nuance/`, `Gracenote/`, `Data/junction/`, `Data/Landmark/`, `Data/WCities_Images/`, `Data/Images/`) alongside your compiled map data, use `merge`:
+To retain proprietary donor assets (`Nuance/`, `Gracenote/`, `Data/Landmark/`, `Data/WCities_Images/`) alongside your compiled map data, use `merge`. By default, `merge` uses the repository's `assets/Images/` and `assets/junction/` (falling back to `--donor` if `assets/` is unavailable); pass `--keep-donor-assets` to copy `Data/Images/` and `Data/junction/` from `--donor` instead.
 
 ```bash
 "$CLI" merge \
@@ -98,6 +99,8 @@ To retain proprietary donor assets (`Nuance/`, `Gracenote/`, `Data/junction/`, `
 ```
 
 - Without `--keep-compiled-ac` / `--keep-compiled-poi`, `merge` copies `Data/ac` and `Data/tmdb` from `--donor`.
+- `--assets <dir>`: Override the repository `assets/` directory used for `Data/Images/` and `Data/junction/`.
+- `--keep-donor-assets`: Prefer `--donor`'s `Data/Images/` and `Data/junction/` over the repository `assets/` directory.
 - `--psn` is **required** and must be non-zero; `DonorCardMerger` writes a fresh `SdCard.key` for the target card's CID PSN.
 - If you only need to re-key an existing card directory, run:
   ```bash

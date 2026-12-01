@@ -38,6 +38,7 @@ public final class CardCompilerPipeline {
         public Path osmInput;
         public Path clipGeoJson;
         public Path outputCardRoot;
+        public Path assetsDir;
         public String region = "NA";
         public String subRegion = "NA_UC";
         public String version = "OSM1";
@@ -170,10 +171,11 @@ public final class CardCompilerPipeline {
                     dataset.minLatE5, dataset.maxLatE5, dataset.minLonE5, dataset.maxLonE5,
                     cfg.region);
 
-            // 5. Support directories (shortcut_weight, traffic_data)
+            // 5. Support directories (shortcut_weight, traffic_data, repo Images/junction assets)
             SyncCardPackager.writeShortcutWeights(
                     dataDir, profile.regionCode, lmore.ecoWeightsBinary(), lmore.accWeightsBinary());
             SyncCardPackager.writeDynamicSpeedTrafficData(dataDir, profile);
+            DonorCardMerger.copyAssetsToDataDir(DonorCardMerger.resolveAssetsRoot(cfg.assetsDir), dataDir);
 
             // 6. Address Coding Data/ac/ac.bin (multi-state, >253 auto-coarsening, intersections, house points)
             AcCompileResult acRes = compileAc(cfg, profile, dataset, lmore.edgePlacements(), acDir.resolve("ac.bin"), useStreaming);

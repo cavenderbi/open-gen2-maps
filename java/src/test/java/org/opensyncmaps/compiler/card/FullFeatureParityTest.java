@@ -134,7 +134,19 @@ class FullFeatureParityTest {
         }));
         assertTrue(Files.exists(mergedCard.resolve("Nuance/donor.txt")));
         assertTrue(Files.exists(mergedCard.resolve("Data/lmore_data/data.binary1")));
+        assertTrue(Files.exists(mergedCard.resolve("Data/Images/POI_Category")));
+        assertTrue(Files.exists(mergedCard.resolve("Data/junction/junction_image.pkg")));
+        assertFalse(Files.exists(mergedCard.resolve("Data/junction/donor.txt")));
         assertEquals(256, Files.size(mergedCard.resolve("SdCard.key")));
+
+        Path mergedKeepDonorAssets = tmp.resolve("merged_keep_donor_assets");
+        assertEquals(0, OpenSyncMapsCli.run(new String[]{
+                "merge", "--donor", donorRoot.toString(), "--compiled", naCard.toString(),
+                "--target", mergedKeepDonorAssets.toString(), "--psn", "CAFEBABE",
+                "--keep-compiled-ac", "--keep-compiled-poi", "--keep-donor-assets"
+        }));
+        assertTrue(Files.exists(mergedKeepDonorAssets.resolve("Data/junction/donor.txt")));
+        assertFalse(Files.exists(mergedKeepDonorAssets.resolve("Data/junction/junction_image.pkg")));
 
         Path genKeyPath = tmp.resolve("standalone.key");
         assertEquals(0, OpenSyncMapsCli.run(new String[]{

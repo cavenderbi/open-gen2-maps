@@ -39,9 +39,11 @@ public final class DonorCardMerger {
         public Path donorRoot;
         public Path compiledRoot;
         public Path targetRoot;
+        public Path assetsRoot;
         public long targetCidSerial;
         public boolean keepCompiledAc = false;
         public boolean keepCompiledPoi = false;
+        public boolean keepDonorAssets = false;
     }
 
     public record MergeResult(
@@ -74,6 +76,8 @@ public final class DonorCardMerger {
         List<String> missingRequired = new ArrayList<>();
         List<String> missingOptional = new ArrayList<>();
 
+        Path assetsRoot = resolveAssetsRoot(opts.assetsRoot);
+
         for (String rel : REQUIRED_DONOR_PATHS) {
             if (opts.keepCompiledAc && "Data/ac".equals(rel)
                     && Files.exists(opts.compiledRoot.resolve("Data/ac/ac.bin"))) {
@@ -87,6 +91,11 @@ public final class DonorCardMerger {
                 copiedCompiled.add(rel);
                 continue;
             }
+            if ("Data/junction".equals(rel)) {
+                copyAssetOrDonor(rel, true, opts.donorRoot, assetsRoot, opts.targetRoot,
+                        opts.keepDonorAssets, copiedDonor, copiedCompiled, missingRequired, missingOptional);
+                continue;
+            }
             Path src = resolveDonorPathCaseAware(opts.donorRoot, rel);
             if (src == null) {
                 missingRequired.add(rel);
@@ -97,6 +106,11 @@ public final class DonorCardMerger {
         }
 
         for (String rel : OPTIONAL_DONOR_PATHS) {
+            if ("Data/Images".equals(rel)) {
+                copyAssetOrDonor(rel, false, opts.donorRoot, assetsRoot, opts.targetRoot,
+                        opts.keepDonorAssets, copiedDonor, copiedCompiled, missingRequired, missingOptional);
+                continue;
+            }
             Path src = resolveDonorPathCaseAware(opts.donorRoot, rel);
             if (src == null) {
                 missingOptional.add(rel);
@@ -128,6 +142,101 @@ public final class DonorCardMerger {
         }
         return new MergeResult(
                 copiedDonor, copiedCompiled, missingRequired, missingOptional, opts.targetCidSerial);
+    }
+
+    /** Resolves an explicit or repo-local {@code assets/} directory containing {@code Images/} or {@code junction/}. */
+    public static Path resolveAssetsRoot(Path explicitAssetsRoot) throws IOException {
+        if (explicitAssetsRoot != null) {
+            if (!Files.isDirectory(explicitAssetsRoot)) {
+                throw new IOException("Assets directory does not exist: " + explicitAssetsRoot);
+            }
+            return explicitAssetsRoot;
+        }
+        for (Path candidate : List.of(Path.of("assets"), Path.of("../assets"))) {
+            if (isAssetsRoot(candidate)) {
+                return candidate;
+            }
+        }
+        try {
+            var cs = DonorCardMerger.class.getProtectionDomain().getCodeSource();
+            if (cs != null && cs.getLocation() != null) {
+                Path cur = Path.of(cs.getLocation().toURI()).toAbsolutePath();
+                for (int depth = 0; depth < 6 && cur != null; depth++, cur = cur.getParent()) {
+                    Path candidate = cur.resolve("assets");
+                    if (isAssetsRoot(candidate)) {
+                        return candidate;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // Fall through when code-source URI is unavailable.
+        }
+        return null;
+    }
+
+    private static boolean isAssetsRoot(Path dir) {
+        return Files.isDirectory(dir)
+                && (Files.isDirectory(dir.resolve("Images")) || Files.isDirectory(dir.resolve("junction")));
+    }
+
+    /** Copies {@code Images/} and {@code junction/} from {@code assetsRoot} into {@code dataDir} when present. */
+    public static void copyAssetsToDataDir(Path assetsRoot, Path dataDir) throws IOException {
+        if (assetsRoot == null) {
+            return;
+        }
+        for (String sub : List.of("Images", "junction")) {
+            Path src = assetsRoot.resolve(sub);
+            if (Files.isDirectory(src)) {
+                copyRecursively(src, dataDir.resolve(sub));
+            }
+        }
+    }
+
+    private static void copyAssetOrDonor(
+            String rel,
+            boolean required,
+            Path donorRoot,
+            Path assetsRoot,
+            Path targetRoot,
+            boolean keepDonorAssets,
+            List<String> copiedDonor,
+            List<String> copiedCompiled,
+            List<String> missingRequired,
+            List<String> missingOptional) throws IOException {
+        String assetSub = rel.startsWith("Data/") ? rel.substring("Data/".length()) : rel;
+        Path assetSrc = (assetsRoot != null && Files.isDirectory(assetsRoot.resolve(assetSub)))
+                ? assetsRoot.resolve(assetSub)
+                : null;
+        Path donorSrc = resolveDonorPathCaseAware(donorRoot, rel);
+
+        if (keepDonorAssets) {
+            if (donorSrc != null) {
+                copyRecursively(donorSrc, targetRoot.resolve(rel));
+                copiedDonor.add(rel);
+                return;
+            }
+            if (assetSrc != null) {
+                copyRecursively(assetSrc, targetRoot.resolve(rel));
+                copiedCompiled.add(rel);
+                return;
+            }
+        } else {
+            if (assetSrc != null) {
+                copyRecursively(assetSrc, targetRoot.resolve(rel));
+                copiedCompiled.add(rel);
+                return;
+            }
+            if (donorSrc != null) {
+                copyRecursively(donorSrc, targetRoot.resolve(rel));
+                copiedDonor.add(rel);
+                return;
+            }
+        }
+        if (required) {
+            missingRequired.add(rel);
+        } else {
+            missingOptional.add(rel);
+        }
     }
 
     private static Path resolveDonorPathCaseAware(Path donorRoot, String rel) {
