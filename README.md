@@ -34,6 +34,11 @@ CLI subcommands (`org.opensyncmaps.compiler.cli.OpenSyncMapsCli`):
 
 See [docs/guides/compiling-a-card.md](docs/guides/compiling-a-card.md) for full CLI flags and examples, and [docs/README.md](docs/README.md) for the full documentation index.
 
+## Releases
+
+- **CLI Releases** ([`.github/workflows/release-cli.yml`](.github/workflows/release-cli.yml)): Triggered on `v*` tags or manually (`workflow_dispatch`). Publishes `open-sync-maps-kaitai-<version>.zip` and `.tar.gz` (requires Java 21+).
+- **Monthly Map Releases** ([`.github/workflows/release-maps.yml`](.github/workflows/release-maps.yml)): Runs on the 1st of each month (or manually) to compile `NA` (`us-northeast`, `us-midwest`, `us-south`, `us-west`), `EU` (`great-britain`, `germany`, `france`), and `ANZ` (`australia-oceania`) archives ready to unzip onto a FAT32 SD card. Replace the placeholder `SdCard.key` in the archive with your SD card's own `SdCard.key` (via `gen-key --psn 0x<YOUR_PSN>`).
+
 ## Known Hardware Limitation: `SdCard.key` and Card CID
 
 Ford SYNC 2 head units reject any SD card without a valid `SdCard.key` at the card root. `SdCard.key` is a 256-byte RSA-2048/PKCS#1 v1.5 ciphertext of the card's decimal **Product Serial Number (PSN)** from its internal CID register.

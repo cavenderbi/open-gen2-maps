@@ -1,0 +1,79 @@
+name: Release CLI
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (without leading v, e.g. 0.1.0)'
+        required: true
+        default: '0.1.0'
+
+permissions:
+  contents: write
+
+jobs:
+  release-cli:
+    name: Build & Publish CLI Distribution
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle 9.6.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.6.1'
+
+      - name: Determine release version and tag
+        id: meta
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            VERSION="${TAG#v}"
+          else
+            VERSION="${{ github.event.inputs.version }}"
+            VERSION="${VERSION#v}"
+            TAG="v${VERSION}"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Run tests and build distributions
+        run: gradle -p java -PreleaseVersion="${{ steps.meta.outputs.version }}" test distZip distTar
+
+      - name: Generate SHA-256 checksums
+        working-directory: java/build/distributions
+        run: sha256sum open-sync-maps-kaitai-* > SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: "open-sync-maps CLI ${{ steps.meta.outputs.tag }}"
+          generate_release_notes: true
+          body: |
+            ## `open-sync-maps-kaitai` CLI (${{ steps.meta.outputs.tag }})
+
+            Requires **Java 21+** on Linux, macOS, or Windows.
+
+            ### Quickstart
+            1. Download and extract `open-sync-maps-kaitai-${{ steps.meta.outputs.version }}.zip` (or `.tar.gz`).
+            2. Run the launcher in `open-sync-maps-kaitai-${{ steps.meta.outputs.version }}/bin/`:
+               - Linux/macOS: `./bin/open-sync-maps-kaitai --help`
+               - Windows: `.\bin\open-sync-maps-kaitai.bat --help`
+
+            Verify integrity with `sha256sum -c SHA256SUMS.txt`.
+          files: |
+            java/build/distributions/open-sync-maps-kaitai-${{ steps.meta.outputs.version }}.zip
+            java/build/distributions/open-sync-maps-kaitai-${{ steps.meta.outputs.version }}.tar.gz
+            java/build/distributions/SHA256SUMS.txt
