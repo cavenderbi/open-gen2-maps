@@ -1,0 +1,281 @@
+name: Monthly Map Releases
+
+on:
+  schedule:
+    - cron: '0 4 1 * *'
+  workflow_dispatch:
+    inputs:
+      regions:
+        description: 'Comma-separated region names to build, or "all"'
+        required: false
+        default: 'all'
+      map_date:
+        description: 'Override map date (YYYYMMDD); defaults to today UTC'
+        required: false
+        default: ''
+      cli_tag:
+        description: 'CLI release tag to use (e.g. v0.1.0); defaults to latest v* release'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    name: Resolve Release Metadata & CLI Tag
+    runs-on: ubuntu-latest
+    outputs:
+      map_date: ${{ steps.dates.outputs.map_date }}
+      map_month: ${{ steps.dates.outputs.map_month }}
+      osm_version: ${{ steps.dates.outputs.osm_version }}
+      release_tag: ${{ steps.dates.outputs.release_tag }}
+      cli_tag: ${{ steps.cli.outputs.cli_tag }}
+
+    steps:
+      - name: Compute release dates
+        id: dates
+        run: |
+          INPUT_DATE="${{ github.event.inputs.map_date }}"
+          if [[ -n "$INPUT_DATE" ]]; then
+            MAP_DATE="$INPUT_DATE"
+          else
+            MAP_DATE="$(date -u +%Y%m%d)"
+          fi
+          MAP_MONTH="${MAP_DATE:0:4}-${MAP_DATE:4:2}"
+          OSM_VERSION="OSM_${MAP_DATE:0:6}"
+          RELEASE_TAG="maps-${MAP_MONTH}"
+          echo "map_date=${MAP_DATE}" >> "$GITHUB_OUTPUT"
+          echo "map_month=${MAP_MONTH}" >> "$GITHUB_OUTPUT"
+          echo "osm_version=${OSM_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Resolve latest CLI release tag
+        id: cli
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          CLI_TAG="${{ github.event.inputs.cli_tag }}"
+          if [[ -z "$CLI_TAG" ]]; then
+            CLI_TAG="$(gh release list --exclude-drafts --exclude-pre-releases --limit 50 --json tagName -q '[.[] | select(.tagName | startswith("v"))][0].tagName')"
+          fi
+          if [[ -z "$CLI_TAG" || "$CLI_TAG" == "null" ]]; then
+            echo "No v* CLI release found. Publish a CLI release (e.g. tag v0.1.0) first."
+            exit 1
+          fi
+          echo "Using CLI release: ${CLI_TAG}"
+          echo "cli_tag=${CLI_TAG}" >> "$GITHUB_OUTPUT"
+
+  build-maps:
+    name: Compile ${{ matrix.name }}
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: us-northeast
+            url: https://download.geofabrik.de/north-america/us-northeast-latest.osm.pbf
+            region: NA
+            subregion: NA_UC
+            country: USA
+            state: NY
+          - name: us-midwest
+            url: https://download.geofabrik.de/north-america/us-midwest-latest.osm.pbf
+            region: NA
+            subregion: NA_UC
+            country: USA
+            state: IL
+          - name: us-south
+            url: https://download.geofabrik.de/north-america/us-south-latest.osm.pbf
+            region: NA
+            subregion: NA_UC
+            country: USA
+            state: NC
+          - name: us-west
+            url: https://download.geofabrik.de/north-america/us-west-latest.osm.pbf
+            region: NA
+            subregion: NA_UC
+            country: USA
+            state: CA
+          - name: great-britain
+            url: https://download.geofabrik.de/europe/great-britain-latest.osm.pbf
+            region: EU
+            subregion: EU
+            country: GBR
+            state: ''
+          - name: germany
+            url: https://download.geofabrik.de/europe/germany-latest.osm.pbf
+            region: EU
+            subregion: EU
+            country: DEU
+            state: ''
+          - name: france
+            url: https://download.geofabrik.de/europe/france-latest.osm.pbf
+            region: EU
+            subregion: EU
+            country: FRA
+            state: ''
+          - name: australia-oceania
+            url: https://download.geofabrik.de/australia-oceania-latest.osm.pbf
+            region: ANZ
+            subregion: ANZ
+            country: AUS
+            state: ''
+
+    steps:
+      - name: Check if region is selected
+        id: filter
+        run: |
+          FILTER="${{ github.event.inputs.regions || 'all' }}"
+          if [[ "$FILTER" == "all" || -z "$FILTER" ]]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          elif [[ ",${FILTER}," == *",${{ matrix.name }},"* ]]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Free runner disk space
+        if: steps.filter.outputs.run == 'true'
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /usr/local/.ghcup || true
+          df -h
+
+      - name: Checkout repository (for assets/)
+        if: steps.filter.outputs.run == 'true'
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21
+        if: steps.filter.outputs.run == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Download latest CLI release
+        if: steps.filter.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          mkdir -p cli-dist
+          gh release download "${{ needs.prepare.outputs.cli_tag }}" \
+            --pattern "open-sync-maps-kaitai-*.tar.gz" \
+            --dir cli-dist
+          tar -xzf cli-dist/open-sync-maps-kaitai-*.tar.gz -C cli-dist --strip-components=1
+          chmod +x cli-dist/bin/open-sync-maps-kaitai
+
+      - name: Download OSM extract
+        if: steps.filter.outputs.run == 'true'
+        run: |
+          mkdir -p work
+          curl -fSL --retry 3 --retry-delay 5 -o "work/${{ matrix.name }}.osm.pbf" "${{ matrix.url }}"
+          ls -lh "work/${{ matrix.name }}.osm.pbf"
+
+      - name: Compile SD card image
+        if: steps.filter.outputs.run == 'true'
+        env:
+          JAVA_OPTS: '-Xmx10g'
+        run: |
+          STATE_ARGS=()
+          if [[ -n "${{ matrix.state }}" ]]; then
+            STATE_ARGS=(--state "${{ matrix.state }}")
+          fi
+          cli-dist/bin/open-sync-maps-kaitai compile \
+            --osm "work/${{ matrix.name }}.osm.pbf" \
+            --out "work/card" \
+            --assets assets \
+            --region "${{ matrix.region }}" \
+            --subregion "${{ matrix.subregion }}" \
+            --version "${{ needs.prepare.outputs.osm_version }}" \
+            --date "${{ needs.prepare.outputs.map_date }}" \
+            --country "${{ matrix.country }}" \
+            "${STATE_ARGS[@]}" \
+            --rocksdb \
+            --streaming
+          rm -f "work/${{ matrix.name }}.osm.pbf"
+
+      - name: Package SD card archive
+        if: steps.filter.outputs.run == 'true'
+        run: |
+          mkdir -p dist
+          ARCHIVE_BASE="open-sync-maps-${{ matrix.name }}-${{ needs.prepare.outputs.map_month }}"
+          (cd work/card && zip -r -6 "../../dist/${ARCHIVE_BASE}.zip" .)
+          SIZE_BYTES=$(stat -c%s "dist/${ARCHIVE_BASE}.zip")
+          MAX_BYTES=$((1950 * 1024 * 1024))
+          if (( SIZE_BYTES > MAX_BYTES )); then
+            echo "Archive exceeds 1950 MiB (${SIZE_BYTES} bytes); creating split zip..."
+            rm -f "dist/${ARCHIVE_BASE}.zip"
+            (cd work/card && zip -r -6 -s 1900m "../../dist/${ARCHIVE_BASE}.zip" .)
+          fi
+          ls -lh dist/
+
+      - name: Upload map artifact
+        if: steps.filter.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: map-${{ matrix.name }}
+          path: dist/*
+          retention-days: 1
+
+  publish-release:
+    name: Publish Monthly Map Release
+    needs: [prepare, build-maps]
+    if: ${{ always() && !cancelled() }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download compiled map artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: map-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Verify artifacts and generate SHA-256 checksums
+        working-directory: release-assets
+        run: |
+          shopt -s nullglob
+          FILES=(*)
+          if (( ${#FILES[@]} == 0 )); then
+            echo "No map artifacts were produced."
+            exit 1
+          fi
+          sha256sum "${FILES[@]}" > SHA256SUMS.txt
+          ls -lh
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.release_tag }}
+          name: "Open Sync Maps — ${{ needs.prepare.outputs.map_month }}"
+          generate_release_notes: false
+          body: |
+            ## Monthly Map Release (${{ needs.prepare.outputs.map_month }})
+
+            Pre-compiled Ford SYNC 2 / MyFord Touch navigation SD card archives built from OpenStreetMap data (`${{ needs.prepare.outputs.map_date }}`) using CLI `${{ needs.prepare.outputs.cli_tag }}`.
+
+            ### Regions Included
+            - **North America (`NA`)**: `us-northeast`, `us-midwest`, `us-south`, `us-west`
+            - **Europe (`EU`)**: `great-britain`, `germany`, `france`
+            - **Australia & New Zealand (`ANZ`)**: `australia-oceania`
+
+            *(If an archive exceeds GitHub's 2 GiB per-file limit, it is split into `.zip` + `.z01`, `.z02`, ... — extract with 7-Zip or `zip -F` / `unzip`.)*
+
+            ### Installation to Your SD Card
+            1. Format a 32 GB+ SD card as **FAT32** (or **exFAT** if supported by your SYNC 2 unit, though FAT32 is recommended).
+            2. Unzip the archive directly into the **root** of the SD card so `Data/`, `Version.txt`, and `SdCard.key` sit at the top level.
+            3. **Important — Replace `SdCard.key` for your SD card's CID PSN:**
+               The archive contains a placeholder `SdCard.key`. Your head unit will reject the card unless `SdCard.key` matches your physical SD card's internal CID Product Serial Number (PSN):
+               - Either keep the `SdCard.key` already bound to that physical SD card, **or**
+               - Generate one using the CLI:
+                 ```bash
+                 open-sync-maps-kaitai gen-key --psn 0x<YOUR_SD_PSN> --out /path/to/sd-root/SdCard.key
+                 ```
+            4. *(Optional)* If you want proprietary donor features (`Nuance/` voice recognition, `Gracenote/` album art, `Data/Landmark/` 3D landmarks), use `open-sync-maps-kaitai merge` with your donor card instead of unzipping directly.
+
+            Verify archive integrity with `sha256sum -c SHA256SUMS.txt`.
+          files: release-assets/*
