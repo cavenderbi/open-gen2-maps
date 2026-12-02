@@ -153,23 +153,21 @@ public final class CardCompilerPipeline {
             Files.write(cfg.outputCardRoot.resolve("SdCard.key"),
                     SyncCardPackager.generateSdCardKey(cfg.sdCardPsn));
 
-            // 2 & 3 & 7. Run Minimap + POI synthesis concurrently with Lmore (independent read-only dataset views)
-            long tParallel = System.nanoTime();
-            java.util.concurrent.ExecutorService stagePool = java.util.concurrent.Executors.newFixedThreadPool(2, r -> {
-                Thread t = new Thread(r, "card-stage-worker");
+            // 2. Minimap 12-level pyramid (run before Lmore to avoid overlapping large heap tables)
+            long tMinimap = System.nanoTime();
+            MinimapCompiler.compileAllLevels(
+                    dataset.minimapFeatures, minimapDir, cfg.minimapLeafTarget, cfg.minimapMaxDepth);
+            logStage("minimap", tMinimap);
+
+            // 3 & 7. Run POI synthesis concurrently with Lmore
+            java.util.concurrent.ExecutorService stagePool = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "card-poi-worker");
                 t.setDaemon(true);
                 return t;
             });
             LmoreShapesAndIndexBuilder.BuiltLmoreDirectory lmore;
             OsmPoiSynthesizer.SynthesisSummary poiSum;
             try {
-                java.util.concurrent.Future<Void> minimapFut = stagePool.submit(() -> {
-                    long tMinimap = System.nanoTime();
-                    MinimapCompiler.compileAllLevels(
-                            dataset.minimapFeatures, minimapDir, cfg.minimapLeafTarget, cfg.minimapMaxDepth);
-                    logStage("minimap", tMinimap);
-                    return null;
-                });
                 java.util.concurrent.Future<OsmPoiSynthesizer.SynthesisSummary> poiFut = stagePool.submit(() -> {
                     long tPoi = System.nanoTime();
                     OsmPoiSynthesizer.SynthesisSummary sum = OsmPoiSynthesizer.synthesize(
@@ -199,11 +197,10 @@ public final class CardCompilerPipeline {
                         cfg.enableShortcuts);
                 logStage("lmore", tLmore);
 
-                minimapFut.get();
                 poiSum = poiFut.get();
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                throw new IOException("Interrupted during parallel card compilation", e);
+                throw new IOException("Interrupted during card compilation", e);
             } catch (java.util.concurrent.ExecutionException e) {
                 if (e.getCause() instanceof IOException ioe) {
                     throw ioe;
@@ -212,7 +209,6 @@ public final class CardCompilerPipeline {
             } finally {
                 stagePool.shutdownNow();
             }
-            logStage("par-total", tParallel);
 
             // 4. Lmore metadata & adas.binary
             SyncCardPackager.writeAdasAbsent(lmoreDir);

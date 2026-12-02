@@ -439,8 +439,132 @@ public final class OsmInputReader {
             System.out.printf("  [osm-read] pass1=%.2fs%n", (System.nanoTime() - tPass1) / 1e9);
 
             final RocksDbOsmSpillStore finalSpill = spillStore;
-            // Pass 2: resolve ways against NodeCoordStore.
+            // Pass 2: resolve ways against NodeCoordStore (batched 512 kept ways at a time).
             long tPass2 = System.nanoTime();
+            record KeptWay(
+                    long id,
+                    long[] nodeIds,
+                    Map<String, String> tags,
+                    String hw,
+                    Integer aStyle,
+                    boolean inRel,
+                    boolean minimapRoad,
+                    boolean routingRoad,
+                    boolean minimapRail,
+                    boolean wayAddr) {}
+            List<KeptWay> keptBatch = new ArrayList<>(512);
+            Runnable flushPass2Batch = () -> {
+                if (keptBatch.isEmpty()) {
+                    return;
+                }
+                int totalNodes = 0;
+                for (KeptWay kw : keptBatch) {
+                    totalNodes += kw.nodeIds().length;
+                }
+                if (totalNodes > 0) {
+                    long[] allIds = new long[totalNodes];
+                    int p = 0;
+                    for (KeptWay kw : keptBatch) {
+                        long[] nids = kw.nodeIds();
+                        System.arraycopy(nids, 0, allIds, p, nids.length);
+                        p += nids.length;
+                    }
+                    nodeStore.getPackedBatch(allIds);
+                }
+                for (KeptWay kw : keptBatch) {
+                    long id = kw.id();
+                    long[] nodeIds = kw.nodeIds();
+                    Map<String, String> tags = kw.tags();
+                    String hw = kw.hw();
+                    Integer aStyle = kw.aStyle();
+                    boolean inRel = kw.inRel();
+                    boolean minimapRoad = kw.minimapRoad();
+                    boolean routingRoad = kw.routingRoad();
+                    boolean minimapRail = kw.minimapRail();
+                    boolean wayAddr = kw.wayAddr();
+
+                    List<FixedPoint> pts = new ArrayList<>(nodeIds.length);
+                    List<Long> keptIds = new ArrayList<>(nodeIds.length);
+                    long[] packedCoords = nodeStore.getPackedBatch(nodeIds);
+                    boolean missingNode = false;
+                    for (int i = 0; i < nodeIds.length; i++) {
+                        long nid = nodeIds[i];
+                        long packed = packedCoords[i];
+                        if (packed == NodeCoordStore.MISSING) {
+                            missingNode = true;
+                            break;
+                        }
+                        FixedPoint fp = new FixedPoint(
+                                NodeCoordStore.unpackLatE5(packed),
+                                NodeCoordStore.unpackLonE5(packed));
+                        if (pts.isEmpty() || !pts.get(pts.size() - 1).equals(fp)) {
+                            pts.add(fp);
+                            keptIds.add(nid);
+                        }
+                    }
+                    if (missingNode || pts.size() < 2) {
+                        continue;
+                    }
+                    if (wayAddr) {
+                        int vertexCount = (pts.size() > 2 && pts.get(0).equals(pts.get(pts.size() - 1)))
+                                ? pts.size() - 1
+                                : pts.size();
+                        long sumLat = 0, sumLon = 0;
+                        for (int i = 0; i < vertexCount; i++) {
+                            FixedPoint fp = pts.get(i);
+                            sumLat += fp.latE5();
+                            sumLon += fp.lonE5();
+                        }
+                        int cLat = (int) Math.round(sumLat / (double) vertexCount);
+                        int cLon = (int) Math.round(sumLon / (double) vertexCount);
+                        maybeAddAddressPoint(dataset, preparedClip, id, cLat, cLon, tags, finalOpts);
+                    }
+                    if (inRel) {
+                        if (finalSpill != null) {
+                            finalSpill.putRelationWayPolyline(id, pts);
+                        } else {
+                            relationWayPolylines.put(id, pts);
+                        }
+                    }
+                    if (minimapRoad || minimapRail || aStyle != null) {
+                        String source = "way/" + id;
+                        if (minimapRoad) {
+                            LineString line = toLineString(pts);
+                            addMinimapGeometry(dataset, preparedClip, source, 'R',
+                                    MINIMAP_ROAD_STYLES.get(hw), line, tags, hw, finalOpts.nameTag);
+                        } else if (minimapRail) {
+                            addMinimapGeometry(dataset, preparedClip, source, 'L', 40,
+                                    toLineString(pts), tags, "", finalOpts.nameTag);
+                        }
+                        if (aStyle != null && pts.size() >= 4 && pts.get(0).equals(pts.get(pts.size() - 1))) {
+                            Polygon poly = toPolygon(pts);
+                            addMinimapGeometry(dataset, preparedClip, source, 'A', aStyle,
+                                    poly, tags, "", finalOpts.nameTag);
+                        }
+                    }
+                    if (routingRoad) {
+                        if (preparedClip != null && !preparedClip.intersects(toLineString(pts))) {
+                            continue;
+                        }
+                        if (!RoutingSemantics.auditWaySemantics(id, tags, finalOpts.routingPolicy, dataset.semanticDiagnostics)) {
+                            continue;
+                        }
+                        long[] filteredIds = new long[keptIds.size()];
+                        for (int i = 0; i < keptIds.size(); i++) {
+                            long nid = keptIds.get(i);
+                            filteredIds[i] = nid;
+                            routableNodeDegree.increment(nid);
+                        }
+                        if (finalSpill != null) {
+                            finalSpill.putRoutableWay(id, filteredIds, pts, tags);
+                        } else {
+                            routableWays.add(new RawRoutableWay(id, filteredIds, tags));
+                        }
+                    }
+                }
+                keptBatch.clear();
+            };
+
             FastPbfReader.WaySink pass2WaySink = (id, nodeIds, tags) -> {
                 dataset.waysScanned++;
                 if (nodeIds.length < 2) {
@@ -461,83 +585,10 @@ public final class OsmInputReader {
                 if (!inRel && !minimapRoad && !routingRoad && !minimapRail && aStyle == null && !wayAddr) {
                     return;
                 }
-
-                List<FixedPoint> pts = new ArrayList<>(nodeIds.length);
-                List<Long> keptIds = new ArrayList<>(nodeIds.length);
-                long[] packedCoords = nodeStore.getPackedBatch(nodeIds);
-                for (int i = 0; i < nodeIds.length; i++) {
-                    long nid = nodeIds[i];
-                    long packed = packedCoords[i];
-                    if (packed == NodeCoordStore.MISSING) {
-                        return;
-                    }
-                    FixedPoint fp = new FixedPoint(
-                            NodeCoordStore.unpackLatE5(packed),
-                            NodeCoordStore.unpackLonE5(packed));
-                    if (pts.isEmpty() || !pts.get(pts.size() - 1).equals(fp)) {
-                        pts.add(fp);
-                        keptIds.add(nid);
-                    }
-                }
-                if (pts.size() < 2) {
-                    return;
-                }
-                if (wayAddr) {
-                    int vertexCount = (pts.size() > 2 && pts.get(0).equals(pts.get(pts.size() - 1)))
-                            ? pts.size() - 1
-                            : pts.size();
-                    long sumLat = 0, sumLon = 0;
-                    for (int i = 0; i < vertexCount; i++) {
-                        FixedPoint fp = pts.get(i);
-                        sumLat += fp.latE5();
-                        sumLon += fp.lonE5();
-                    }
-                    int cLat = (int) Math.round(sumLat / (double) vertexCount);
-                    int cLon = (int) Math.round(sumLon / (double) vertexCount);
-                    maybeAddAddressPoint(dataset, preparedClip, id, cLat, cLon, tags, finalOpts);
-                }
-                if (inRel) {
-                    if (finalSpill != null) {
-                        finalSpill.putRelationWayPolyline(id, pts);
-                    } else {
-                        relationWayPolylines.put(id, pts);
-                    }
-                }
-                if (minimapRoad || minimapRail || aStyle != null) {
-                    String source = "way/" + id;
-                    if (minimapRoad) {
-                        LineString line = toLineString(pts);
-                        addMinimapGeometry(dataset, preparedClip, source, 'R',
-                                MINIMAP_ROAD_STYLES.get(hw), line, tags, hw, finalOpts.nameTag);
-                    } else if (minimapRail) {
-                        addMinimapGeometry(dataset, preparedClip, source, 'L', 40,
-                                toLineString(pts), tags, "", finalOpts.nameTag);
-                    }
-                    if (aStyle != null && pts.size() >= 4 && pts.get(0).equals(pts.get(pts.size() - 1))) {
-                        Polygon poly = toPolygon(pts);
-                        addMinimapGeometry(dataset, preparedClip, source, 'A', aStyle,
-                                poly, tags, "", finalOpts.nameTag);
-                    }
-                }
-                if (routingRoad) {
-                    // Only keep routable ways intersecting clipRegion (if provided).
-                    if (preparedClip != null && !preparedClip.intersects(toLineString(pts))) {
-                        return;
-                    }
-                    if (!RoutingSemantics.auditWaySemantics(id, tags, finalOpts.routingPolicy, dataset.semanticDiagnostics)) {
-                        return;
-                    }
-                    long[] filteredIds = new long[keptIds.size()];
-                    for (int i = 0; i < keptIds.size(); i++) {
-                        long nid = keptIds.get(i);
-                        filteredIds[i] = nid;
-                        routableNodeDegree.increment(nid);
-                    }
-                    if (finalSpill != null) {
-                        finalSpill.putRoutableWay(id, filteredIds, pts, tags);
-                    } else {
-                        routableWays.add(new RawRoutableWay(id, filteredIds, tags));
-                    }
+                keptBatch.add(new KeptWay(id, nodeIds, tags, hw, aStyle, inRel,
+                        minimapRoad, routingRoad, minimapRail, wayAddr));
+                if (keptBatch.size() >= 512) {
+                    flushPass2Batch.run();
                 }
             };
             if (isPbf) {
@@ -545,6 +596,7 @@ public final class OsmInputReader {
             } else {
                 streamWaysOnly(inputPath, pass2WaySink::onWay);
             }
+            flushPass2Batch.run();
             System.out.printf("  [osm-read] pass2=%.2fs%n", (System.nanoTime() - tPass2) / 1e9);
             long tRels = System.nanoTime();
 
