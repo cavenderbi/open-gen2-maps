@@ -95,6 +95,7 @@ public final class CardCompilerPipeline {
     private CardCompilerPipeline() {}
 
     public static CompileSummary compile(CompileConfig cfg) throws IOException {
+        long tStart = System.nanoTime();
         RegionProfile profile = RegionProfile.fromRegionStrings(cfg.region, cfg.subRegion);
         PreparedGeometry clip = cfg.clipGeoJson != null
                 ? GeoJsonRegion.loadPreparedE5(cfg.clipGeoJson)
@@ -112,12 +113,14 @@ public final class CardCompilerPipeline {
                 ? RoutingSemantics.Policy.strict(profile)
                 : RoutingSemantics.Policy.forRegion(profile);
 
+        long tOsm = System.nanoTime();
         OsmInputReader.OsmDataset readDataset;
         try (NodeCoordStore store = cfg.useRocksDb
                 ? RocksDbNodeStore.openTemp("osm-card-nodes-")
                 : new InMemoryNodeStore(1 << 20)) {
             readDataset = reader.read(cfg.osmInput, store, osmOpts);
         }
+        logStage("osm-read", tOsm);
 
         try (OsmInputReader.OsmDataset dataset = readDataset) {
             if (cfg.strictRoutingSemantics && !dataset.semanticDiagnostics.isEmpty()) {
@@ -150,19 +153,66 @@ public final class CardCompilerPipeline {
             Files.write(cfg.outputCardRoot.resolve("SdCard.key"),
                     SyncCardPackager.generateSdCardKey(cfg.sdCardPsn));
 
-            // 2. Minimap 12-level pyramid
-            MinimapCompiler.compileAllLevels(
-                    dataset.minimapFeatures, minimapDir, cfg.minimapLeafTarget, cfg.minimapMaxDepth);
-
-            // 3. Lmore geometry, attributes, multi-level CH shards (data.binary0..K), second_index, common_data, tables
-            LmoreShapesAndIndexBuilder.BuiltLmoreDirectory lmore =
-                    LmoreShapesAndIndexBuilder.buildToDirectory(
-                            lmoreDir,
-                            dataset.roadSegments,
-                            dataset.turnRestrictions,
-                            dataset.addressPoints,
+            // 2 & 3 & 7. Run Minimap + POI synthesis concurrently with Lmore (independent read-only dataset views)
+            long tParallel = System.nanoTime();
+            java.util.concurrent.ExecutorService stagePool = java.util.concurrent.Executors.newFixedThreadPool(2, r -> {
+                Thread t = new Thread(r, "card-stage-worker");
+                t.setDaemon(true);
+                return t;
+            });
+            LmoreShapesAndIndexBuilder.BuiltLmoreDirectory lmore;
+            OsmPoiSynthesizer.SynthesisSummary poiSum;
+            try {
+                java.util.concurrent.Future<Void> minimapFut = stagePool.submit(() -> {
+                    long tMinimap = System.nanoTime();
+                    MinimapCompiler.compileAllLevels(
+                            dataset.minimapFeatures, minimapDir, cfg.minimapLeafTarget, cfg.minimapMaxDepth);
+                    logStage("minimap", tMinimap);
+                    return null;
+                });
+                java.util.concurrent.Future<OsmPoiSynthesizer.SynthesisSummary> poiFut = stagePool.submit(() -> {
+                    long tPoi = System.nanoTime();
+                    OsmPoiSynthesizer.SynthesisSummary sum = OsmPoiSynthesizer.synthesize(
+                            dataDir.resolve("tmdb"),
                             profile,
-                            cfg.enableShortcuts);
+                            dataset.pois,
+                            cfg.defaultCountry,
+                            cfg.defaultState,
+                            cfg.defaultCity,
+                            dataset::lookupCity,
+                            dataset.minLatE5,
+                            dataset.minLonE5,
+                            dataset.maxLatE5,
+                            dataset.maxLonE5,
+                            new OsmPoiSynthesizer.SynthesisOptions(useStreaming));
+                    logStage("poi", tPoi);
+                    return sum;
+                });
+
+                long tLmore = System.nanoTime();
+                lmore = LmoreShapesAndIndexBuilder.buildToDirectory(
+                        lmoreDir,
+                        dataset.roadSegments,
+                        dataset.turnRestrictions,
+                        dataset.addressPoints,
+                        profile,
+                        cfg.enableShortcuts);
+                logStage("lmore", tLmore);
+
+                minimapFut.get();
+                poiSum = poiFut.get();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Interrupted during parallel card compilation", e);
+            } catch (java.util.concurrent.ExecutionException e) {
+                if (e.getCause() instanceof IOException ioe) {
+                    throw ioe;
+                }
+                throw new IOException("Card compilation stage failed", e.getCause());
+            } finally {
+                stagePool.shutdownNow();
+            }
+            logStage("par-total", tParallel);
 
             // 4. Lmore metadata & adas.binary
             SyncCardPackager.writeAdasAbsent(lmoreDir);
@@ -178,28 +228,18 @@ public final class CardCompilerPipeline {
             DonorCardMerger.copyAssetsToDataDir(DonorCardMerger.resolveAssetsRoot(cfg.assetsDir), dataDir);
 
             // 6. Address Coding Data/ac/ac.bin (multi-state, >253 auto-coarsening, intersections, house points)
+            long tAc = System.nanoTime();
             AcCompileResult acRes = compileAc(cfg, profile, dataset, lmore.edgePlacements(), acDir.resolve("ac.bin"), useStreaming);
+            logStage("ac", tAc);
 
             SyncCardPackager.writeManifestTxt(
                     lmoreDir, cfg.mapDate, profile, true, true, true, acRes.housePoints() > 0);
 
-            // 7. Self-hosted Data/tmdb/ (NAUC/EU/ANZ region-specific POI synthesis or empty-valid stubs)
-            OsmPoiSynthesizer.SynthesisSummary poiSum = OsmPoiSynthesizer.synthesize(
-                    dataDir.resolve("tmdb"),
-                    profile,
-                    dataset.pois,
-                    cfg.defaultCountry,
-                    cfg.defaultState,
-                    cfg.defaultCity,
-                    dataset::lookupCity,
-                    dataset.minLatE5,
-                    dataset.minLonE5,
-                    dataset.maxLatE5,
-                    dataset.maxLonE5,
-                    new OsmPoiSynthesizer.SynthesisOptions(useStreaming));
-
             // 8. Hash lmore_data LAST so md5manifest.txt matches every generated file
+            long tManifest = System.nanoTime();
             SyncCardPackager.writeMd5Manifest(lmoreDir);
+            logStage("manifest", tManifest);
+            logStage("total", tStart);
 
             return new CompileSummary(
                     cfg.outputCardRoot,
@@ -213,6 +253,12 @@ public final class CardCompilerPipeline {
                     acRes.intersections(),
                     lmore.nonbaseRecordCount());
         }
+    }
+
+    private static void logStage(String stage, long startNanos) {
+        double secs = (System.nanoTime() - startNanos) / 1_000_000_000.0;
+        System.out.printf("[compile] %-10s %.2fs%n", stage, secs);
+        System.out.flush();
     }
 
     private record AcCompileResult(long bytesWritten, int streetCount, int housePoints, int intersections) {}

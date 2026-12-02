@@ -26,8 +26,8 @@ public final class RocksDbNodeStore implements NodeCoordStore {
         RocksDB.loadLibrary();
     }
 
-    private static final int BATCH_FLUSH_THRESHOLD = 32_768;
-    private static final int READ_CACHE_SIZE = 1 << 17; // 131,072 slots (~2 MiB primitive direct-mapped cache)
+    private static final int BATCH_FLUSH_THRESHOLD = 131_072;
+    private static final int READ_CACHE_SIZE = 1 << 19; // 524,288 slots (~8 MiB primitive direct-mapped cache)
     private static final int READ_CACHE_MASK = READ_CACHE_SIZE - 1;
 
     private final Path dbDir;
@@ -39,6 +39,8 @@ public final class RocksDbNodeStore implements NodeCoordStore {
     private final RocksDB db;
     private final long[] readCacheKeys = new long[READ_CACHE_SIZE];
     private final long[] readCacheVals = new long[READ_CACHE_SIZE];
+    private final byte[] putKeyBuf = new byte[8];
+    private final byte[] putValBuf = new byte[8];
     private WriteBatch batch;
     private int pendingWrites;
 
@@ -83,19 +85,33 @@ public final class RocksDbNodeStore implements NodeCoordStore {
         return new RocksDbNodeStore(dir, deleteOnClose);
     }
 
-    private static byte[] encodeOrderedKey(long nodeId) {
+    private static void encodeOrderedKey(long nodeId, byte[] dst) {
         long k = nodeId ^ Long.MIN_VALUE;
-        return new byte[]{
-                (byte) (k >>> 56), (byte) (k >>> 48), (byte) (k >>> 40), (byte) (k >>> 32),
-                (byte) (k >>> 24), (byte) (k >>> 16), (byte) (k >>> 8), (byte) k
-        };
+        dst[0] = (byte) (k >>> 56);
+        dst[1] = (byte) (k >>> 48);
+        dst[2] = (byte) (k >>> 40);
+        dst[3] = (byte) (k >>> 32);
+        dst[4] = (byte) (k >>> 24);
+        dst[5] = (byte) (k >>> 16);
+        dst[6] = (byte) (k >>> 8);
+        dst[7] = (byte) k;
     }
 
-    private static byte[] encodePackedValue(long packed) {
-        return new byte[]{
-                (byte) packed, (byte) (packed >>> 8), (byte) (packed >>> 16), (byte) (packed >>> 24),
-                (byte) (packed >>> 32), (byte) (packed >>> 40), (byte) (packed >>> 48), (byte) (packed >>> 56)
-        };
+    private static byte[] encodeOrderedKey(long nodeId) {
+        byte[] dst = new byte[8];
+        encodeOrderedKey(nodeId, dst);
+        return dst;
+    }
+
+    private static void encodePackedValue(long packed, byte[] dst) {
+        dst[0] = (byte) packed;
+        dst[1] = (byte) (packed >>> 8);
+        dst[2] = (byte) (packed >>> 16);
+        dst[3] = (byte) (packed >>> 24);
+        dst[4] = (byte) (packed >>> 32);
+        dst[5] = (byte) (packed >>> 40);
+        dst[6] = (byte) (packed >>> 48);
+        dst[7] = (byte) (packed >>> 56);
     }
 
     private static long decodePackedValue(byte[] v) {
@@ -121,7 +137,9 @@ public final class RocksDbNodeStore implements NodeCoordStore {
         readCacheKeys[slot] = nodeId;
         readCacheVals[slot] = packed;
         try {
-            batch.put(encodeOrderedKey(nodeId), encodePackedValue(packed));
+            encodeOrderedKey(nodeId, putKeyBuf);
+            encodePackedValue(packed, putValBuf);
+            batch.put(putKeyBuf, putValBuf);
             pendingWrites++;
             if (pendingWrites >= BATCH_FLUSH_THRESHOLD) {
                 flush();

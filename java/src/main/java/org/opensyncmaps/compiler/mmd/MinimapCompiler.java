@@ -132,24 +132,73 @@ public final class MinimapCompiler {
             int leafTarget,
             int maxDepth) throws IOException {
         Files.createDirectories(minimapDir);
-        List<Path> files = new ArrayList<>(PYRAMID_LEVELS.length);
-        int[] treeNodes = new int[PYRAMID_LEVELS.length];
-        long[] byteCounts = new long[PYRAMID_LEVELS.length];
+        int numLevels = PYRAMID_LEVELS.length;
+        List<Path> files = new ArrayList<>(numLevels);
+        int[] treeNodes = new int[numLevels];
+        long[] byteCounts = new long[numLevels];
         String isoNow = DateTimeFormatter.ISO_INSTANT.format(Instant.now());
         if (isoNow.length() > 23) {
             isoNow = isoNow.substring(0, 23);
         }
 
-        for (int i = 0; i < PYRAMID_LEVELS.length; i++) {
-            int level = PYRAMID_LEVELS[i];
-            Path outPath = minimapDir.resolve("D1_L" + level + "_0.mmd");
-            LevelStats stats = compileSingleLevelToFile(
-                    sourceFeatures, outPath, level, leafTarget, maxDepth, isoNow);
-            files.add(outPath);
-            treeNodes[i] = stats.totalNodes();
-            byteCounts[i] = stats.bytesWritten();
+        Path[] scratchPaths = new Path[numLevels];
+        ScratchSectionTable[] tables = new ScratchSectionTable[numLevels];
+        long[] scratchBytes = new long[numLevels];
+        for (int li = 0; li < numLevels; li++) {
+            int level = PYRAMID_LEVELS[li];
+            files.add(minimapDir.resolve("D1_L" + level + "_0.mmd"));
+            scratchPaths[li] = Files.createTempFile(minimapDir, ".mmd-lvl" + level + "-", ".tmp");
+            tables[li] = new ScratchSectionTable();
         }
-        return new CompilationResult(files, treeNodes, byteCounts);
+
+        try {
+            spillAllLevelsPreparedSections(sourceFeatures, scratchPaths, tables, scratchBytes);
+
+            final String finalIsoNow = isoNow;
+            int threads = Math.min(4, Math.max(1, Runtime.getRuntime().availableProcessors()));
+            java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(threads, r -> {
+                Thread t = new Thread(r, "mmd-level-worker");
+                t.setDaemon(true);
+                return t;
+            });
+            try {
+                @SuppressWarnings("unchecked")
+                java.util.concurrent.Future<LevelStats>[] futs = new java.util.concurrent.Future[numLevels];
+                for (int li = 0; li < numLevels; li++) {
+                    final int idx = li;
+                    futs[li] = pool.submit(() -> {
+                        LevelStats stats = buildMmdFromScratch(
+                                tables[idx], scratchPaths[idx], scratchBytes[idx],
+                                files.get(idx), PYRAMID_LEVELS[idx], leafTarget, maxDepth, finalIsoNow);
+                        tables[idx] = null;
+                        Files.deleteIfExists(scratchPaths[idx]);
+                        return stats;
+                    });
+                }
+                for (int li = 0; li < numLevels; li++) {
+                    LevelStats stats = futs[li].get();
+                    treeNodes[li] = stats.totalNodes();
+                    byteCounts[li] = stats.bytesWritten();
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Interrupted during minimap compilation", e);
+            } catch (java.util.concurrent.ExecutionException e) {
+                if (e.getCause() instanceof IOException ioe) {
+                    throw ioe;
+                }
+                throw new IOException("Minimap level compilation failed", e.getCause());
+            } finally {
+                pool.shutdownNow();
+            }
+            return new CompilationResult(files, treeNodes, byteCounts);
+        } finally {
+            for (Path sp : scratchPaths) {
+                if (sp != null) {
+                    Files.deleteIfExists(sp);
+                }
+            }
+        }
     }
 
     public static byte[] compileSingleLevel(
@@ -198,6 +247,21 @@ public final class MinimapCompiler {
         try {
             ScratchSectionTable table = new ScratchSectionTable();
             long scratchBytes = spillPreparedSections(sourceFeatures, level, scratchPath, table);
+            return buildMmdFromScratch(table, scratchPath, scratchBytes, outPath, level, leafTarget, maxDepth, timestamp);
+        } finally {
+            Files.deleteIfExists(scratchPath);
+        }
+    }
+
+    private static LevelStats buildMmdFromScratch(
+            ScratchSectionTable table,
+            Path scratchPath,
+            long scratchBytes,
+            Path outPath,
+            int level,
+            int leafTarget,
+            int maxDepth,
+            String timestamp) throws IOException {
             int[] orderedIndices = buildPriorityOrder(table);
             QuadNode root = buildAdaptiveQuadtree(table, orderedIndices, leafTarget, maxDepth);
             // Release draw-order helper arrays once sorted quadtree indices are constructed
@@ -291,9 +355,6 @@ public final class MinimapCompiler {
                 String md5Hex = writer.md5Hex();
                 return new LevelStats(totalNodes, totalBytes, md5Hex);
             }
-        } finally {
-            Files.deleteIfExists(scratchPath);
-        }
     }
 
     /**
@@ -454,9 +515,16 @@ public final class MinimapCompiler {
     }
 
     static boolean isVisibleAtLevel(OsmInputReader.MinimapFeature f, int level) {
+        double len = f.kind() == 'R' ? f.geometry().getLength() : 0.0;
+        double area = f.kind() == 'A' ? f.geometry().getArea() : 0.0;
+        return isVisibleAtLevel(f, level, len, area);
+    }
+
+    private static boolean isVisibleAtLevel(
+            OsmInputReader.MinimapFeature f, int level, double geomLen, double geomArea) {
         if (f.kind() == 'R') {
             String hw = f.highway();
-            int len = (int) Math.round(f.geometry().getLength());
+            int len = (int) Math.round(geomLen);
             if ("service".equals(hw)) {
                 String svc = f.service();
                 if ("parking_aisle".equals(svc)) {
@@ -471,28 +539,153 @@ public final class MinimapCompiler {
             if (level <= 4) return true;
             if (level <= 6) return rank >= 2 || len >= 120;
             if (level <= 8) return rank >= 2;
-            if (level <= 10) return rank >= 3;
-            if (level <= 12) return rank >= 3;
             return rank >= 3;
         }
         if (f.kind() == 'L') {
             return level <= 10;
         }
         if (f.kind() == 'A') {
-            double area = f.geometry().getArea();
             if (f.style() == 177) { // building
-                return level <= 4 && area >= 100.0;
+                return level <= 4 && geomArea >= 100.0;
             }
             if (f.style() == 93) { // water
                 if (level <= 4) return true;
-                return area >= 5_000.0;
+                return geomArea >= 5_000.0;
             }
-            return level <= 8 ? area >= 10_000.0 : area >= 200_000.0;
+            return level <= 8 ? geomArea >= 10_000.0 : geomArea >= 200_000.0;
         }
         if (f.kind() == 'P') {
             return f.style() != 70 || level <= 8;
         }
         return false;
+    }
+
+    private static int toleranceBucket(int level) {
+        if (level >= 12) return 4;
+        if (level >= 10) return 3;
+        if (level >= 8) return 2;
+        if (level >= 6) return 1;
+        return 0;
+    }
+
+    private static void spillAllLevelsPreparedSections(
+            List<OsmInputReader.MinimapFeature> features,
+            Path[] scratchPaths,
+            ScratchSectionTable[] tables,
+            long[] scratchBytes) throws IOException {
+        int numLevels = PYRAMID_LEVELS.length;
+        @SuppressWarnings("unchecked")
+        Map<String, BestNamedRoad>[] bestRoadByLevel = new HashMap[numLevels];
+        for (int li = 0; li < numLevels; li++) {
+            bestRoadByLevel[li] = new HashMap<>();
+        }
+
+        int pass1Idx = 0;
+        for (OsmInputReader.MinimapFeature f : features) {
+            int idx = pass1Idx++;
+            if (f.kind() == 'R' && !f.name().isEmpty()) {
+                double len = f.geometry().getLength();
+                int rank = ROAD_PRIORITY_RANK.getOrDefault(f.highway(), 1);
+                for (int li = 0; li < numLevels; li++) {
+                    if (!isVisibleAtLevel(f, PYRAMID_LEVELS[li], len, 0.0)) {
+                        continue;
+                    }
+                    BestNamedRoad cur = bestRoadByLevel[li].get(f.name());
+                    if (cur == null || rank > cur.rank() || (rank == cur.rank() && len > cur.length())) {
+                        bestRoadByLevel[li].put(f.name(), new BestNamedRoad(rank, len, idx));
+                    }
+                }
+            }
+        }
+
+        FileChannel[] channels = new FileChannel[numLevels];
+        BufferedOutputStream[] streams = new BufferedOutputStream[numLevels];
+        try {
+            for (int li = 0; li < numLevels; li++) {
+                channels[li] = FileChannel.open(scratchPaths[li],
+                        StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING);
+                streams[li] = new BufferedOutputStream(Channels.newOutputStream(channels[li]), 65_536);
+            }
+
+            Geometry[] simplifiedByTol = new Geometry[5];
+            int[] minLatByTol = new int[5];
+            int[] maxLatByTol = new int[5];
+            int[] minLonByTol = new int[5];
+            int[] maxLonByTol = new int[5];
+            byte[][] namedBytesByTol = new byte[5][];
+            byte[][] unnamedBytesByTol = new byte[5][];
+
+            int pass2Idx = 0;
+            for (OsmInputReader.MinimapFeature f : features) {
+                int idx = pass2Idx++;
+                double len = f.kind() == 'R' ? f.geometry().getLength() : 0.0;
+                double area = f.kind() == 'A' ? f.geometry().getArea() : 0.0;
+                int rank = f.kind() == 'R' ? ROAD_PRIORITY_RANK.getOrDefault(f.highway(), 1) : 0;
+                byte bucket = f.kind() == 'R' ? (byte) Math.max(0, Math.min(4, 5 - rank)) : (byte) 5;
+
+                Arrays.fill(simplifiedByTol, null);
+                Arrays.fill(namedBytesByTol, null);
+                Arrays.fill(unnamedBytesByTol, null);
+
+                for (int li = 0; li < numLevels; li++) {
+                    int level = PYRAMID_LEVELS[li];
+                    if (!isVisibleAtLevel(f, level, len, area)) {
+                        continue;
+                    }
+                    boolean keepName = !f.name().isEmpty();
+                    if (f.kind() == 'R' && keepName) {
+                        BestNamedRoad win = bestRoadByLevel[li].get(f.name());
+                        if (len < 20.0 || win == null || win.sourceIdx() != idx) {
+                            keepName = false;
+                        }
+                    }
+
+                    int tb = toleranceBucket(level);
+                    if (simplifiedByTol[tb] == null) {
+                        Geometry simp = simplifyGeometryForLevel(f.geometry(), level);
+                        Envelope env = simp.getEnvelopeInternal();
+                        simplifiedByTol[tb] = simp;
+                        minLatByTol[tb] = (int) Math.floor(env.getMinX());
+                        maxLatByTol[tb] = (int) Math.ceil(env.getMaxX());
+                        minLonByTol[tb] = (int) Math.floor(env.getMinY());
+                        maxLonByTol[tb] = (int) Math.ceil(env.getMaxY());
+                    }
+                    byte[] encoded = keepName ? namedBytesByTol[tb] : unnamedBytesByTol[tb];
+                    if (encoded == null) {
+                        String effName = keepName ? f.name() : "";
+                        encoded = encodeSectionRecord(f.kind(), f.style(), effName, f.highway(),
+                                minLatByTol[tb], minLonByTol[tb], simplifiedByTol[tb]);
+                        if (keepName) {
+                            namedBytesByTol[tb] = encoded;
+                        } else {
+                            unnamedBytesByTol[tb] = encoded;
+                        }
+                    }
+                    streams[li].write(encoded);
+                    tables[li].add(minLatByTol[tb], minLonByTol[tb], maxLatByTol[tb], maxLonByTol[tb],
+                            scratchBytes[li], encoded.length, bucket, (float) len);
+                    scratchBytes[li] += encoded.length;
+                }
+            }
+            for (int li = 0; li < numLevels; li++) {
+                streams[li].flush();
+            }
+        } finally {
+            for (int li = 0; li < numLevels; li++) {
+                if (streams[li] != null) {
+                    try {
+                        streams[li].close();
+                    } catch (IOException ignored) {
+                    }
+                }
+                if (channels[li] != null) {
+                    try {
+                        channels[li].close();
+                    } catch (IOException ignored) {
+                    }
+                }
+            }
+        }
     }
 
     private record BestNamedRoad(int rank, double length, int sourceIdx) {}

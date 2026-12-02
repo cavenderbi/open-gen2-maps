@@ -240,7 +240,7 @@ public final class OsmInputReader {
     }
 
     private record RelRecord(long id, Map<String, String> tags, List<RelMember> members) {}
-    private record RelMember(char type, long ref, String role) {}
+    record RelMember(char type, long ref, String role) {}
 
     private record RawRoutableWay(
             long id,
@@ -308,12 +308,10 @@ public final class OsmInputReader {
 
             // Pass 1: store all node coords, collect POIs/places/addresses, relations and routable way degrees.
             final Options finalOpts = opts;
-            streamFile(inputPath, new EntityConsumer() {
+            FastPbfReader.Pass1Sink pass1Sink = new FastPbfReader.Pass1Sink() {
                 @Override
-                public void onNode(long id, double lat, double lon, Map<String, String> tags) {
+                public void onNode(long id, int latE5, int lonE5, Map<String, String> tags) {
                     dataset.nodesScanned++;
-                    int latE5 = (int) Math.round(lat * 100_000.0);
-                    int lonE5 = (int) Math.round(lon * 100_000.0);
                     nodeStore.put(id, latE5, lonE5);
                     if (tags.isEmpty()) {
                         return;
@@ -342,11 +340,6 @@ public final class OsmInputReader {
                     if (finalOpts.collectAddressPoints) {
                         maybeAddAddressPoint(dataset, preparedClip, id, latE5, lonE5, tags, finalOpts);
                     }
-                }
-
-                @Override
-                public void onWay(long id, long[] nodeIds, Map<String, String> tags) {
-                    // Handled in Pass 2 after node coords + relations are complete.
                 }
 
                 @Override
@@ -415,12 +408,40 @@ public final class OsmInputReader {
                         }
                     }
                 }
-            });
+            };
+
+            long tPass1 = System.nanoTime();
+            boolean isPbf = inputPath.getFileName().toString().toLowerCase().endsWith(".pbf");
+            List<FastPbfReader.WayBlockRef> pbfWayBlocks = null;
+            if (isPbf) {
+                pbfWayBlocks = FastPbfReader.readNodesAndRelations(inputPath, pass1Sink);
+            } else {
+                streamFile(inputPath, new EntityConsumer() {
+                    @Override
+                    public void onNode(long id, double lat, double lon, Map<String, String> tags) {
+                        int latE5 = (int) Math.round(lat * 100_000.0);
+                        int lonE5 = (int) Math.round(lon * 100_000.0);
+                        pass1Sink.onNode(id, latE5, lonE5, tags);
+                    }
+
+                    @Override
+                    public void onWay(long id, long[] nodeIds, Map<String, String> tags) {
+                        // Handled in Pass 2 after node coords + relations are complete.
+                    }
+
+                    @Override
+                    public void onRelation(long id, List<RelMember> members, Map<String, String> tags) {
+                        pass1Sink.onRelation(id, members, tags);
+                    }
+                });
+            }
             nodeStore.flush();
+            System.out.printf("  [osm-read] pass1=%.2fs%n", (System.nanoTime() - tPass1) / 1e9);
 
             final RocksDbOsmSpillStore finalSpill = spillStore;
             // Pass 2: resolve ways against NodeCoordStore.
-            streamWaysOnly(inputPath, (id, nodeIds, tags) -> {
+            long tPass2 = System.nanoTime();
+            FastPbfReader.WaySink pass2WaySink = (id, nodeIds, tags) -> {
                 dataset.waysScanned++;
                 if (nodeIds.length < 2) {
                     return;
@@ -513,12 +534,19 @@ public final class OsmInputReader {
                         routableNodeDegree.increment(nid);
                     }
                     if (finalSpill != null) {
-                        finalSpill.putRoutableWay(id, filteredIds, tags);
+                        finalSpill.putRoutableWay(id, filteredIds, pts, tags);
                     } else {
                         routableWays.add(new RawRoutableWay(id, filteredIds, tags));
                     }
                 }
-            });
+            };
+            if (isPbf) {
+                FastPbfReader.readWayBlocks(inputPath, pbfWayBlocks, pass2WaySink);
+            } else {
+                streamWaysOnly(inputPath, pass2WaySink::onWay);
+            }
+            System.out.printf("  [osm-read] pass2=%.2fs%n", (System.nanoTime() - tPass2) / 1e9);
+            long tRels = System.nanoTime();
 
             LongFunction<List<FixedPoint>> polylineLookup =
                     spillStore != null ? spillStore::getRelationWayPolyline : relationWayPolylines::get;
@@ -569,13 +597,15 @@ public final class OsmInputReader {
             if (relationWayPolylines != null) {
                 relationWayPolylines.clear();
             }
+            System.out.printf("  [osm-read] rels=%.2fs%n", (System.nanoTime() - tRels) / 1e9);
+            long tWays = System.nanoTime();
 
             if (spillStore != null) {
                 try (var cursor = spillStore.iterateRoutableWays()) {
                     while (cursor.hasNext()) {
                         RocksDbOsmSpillStore.RoutableWayRecord w = cursor.next();
                         appendRoadSegmentsForWay(
-                                dataset, nodeStore, w.id(), w.nodeIds(), w.tags(),
+                                dataset, nodeStore, w.id(), w.nodeIds(), w.points(), w.tags(),
                                 routableNodeDegree, restrictionViaNodes, wayRouteRefs, cityBoundaryIndex, finalOpts);
                     }
                 }
@@ -592,6 +622,7 @@ public final class OsmInputReader {
                 restrictionViaNodes.clear();
                 wayRouteRefs.clear();
             }
+            System.out.printf("  [osm-read] routable-ways=%.2fs%n", (System.nanoTime() - tWays) / 1e9);
             return dataset;
         } catch (Throwable t) {
             dataset.close();
@@ -610,7 +641,7 @@ public final class OsmInputReader {
             Options opts) {
         for (RawRoutableWay w : routableWays) {
             appendRoadSegmentsForWay(
-                    dataset, nodeStore, w.id(), w.nodeIds(), w.tags(),
+                    dataset, nodeStore, w.id(), w.nodeIds(), null, w.tags(),
                     nodeDegree, restrictionViaNodes, wayRouteRefs, cityBoundaryIndex, opts);
         }
     }
@@ -620,6 +651,7 @@ public final class OsmInputReader {
             NodeCoordStore nodeStore,
             long wayId,
             long[] nids,
+            List<FixedPoint> preResolvedPts,
             Map<String, String> tags,
             LongDegreeTracker nodeDegree,
             LongHashSet restrictionViaNodes,
@@ -677,7 +709,7 @@ public final class OsmInputReader {
         String houseNum = tags.getOrDefault("addr:housenumber", "");
         List<String> houseNums = houseNum.isEmpty() ? List.of() : List.of(houseNum);
 
-        long[] nidsPacked = nodeStore.getPackedBatch(nids);
+        long[] nidsPacked = preResolvedPts == null ? nodeStore.getPackedBatch(nids) : null;
         int segOrdinal = 0;
         for (int k = 0; k + 1 < splitIdx.size(); k++) {
             int s = splitIdx.get(k);
@@ -685,10 +717,15 @@ public final class OsmInputReader {
             if (e <= s || (e - s == 1 && nids[s] == nids[e])) continue;
             List<FixedPoint> pts = new ArrayList<>(e - s + 1);
             for (int j = s; j <= e; j++) {
-                long packed = nidsPacked[j];
-                FixedPoint fp = new FixedPoint(
-                        NodeCoordStore.unpackLatE5(packed),
-                        NodeCoordStore.unpackLonE5(packed));
+                FixedPoint fp;
+                if (preResolvedPts != null) {
+                    fp = preResolvedPts.get(j);
+                } else {
+                    long packed = nidsPacked[j];
+                    fp = new FixedPoint(
+                            NodeCoordStore.unpackLatE5(packed),
+                            NodeCoordStore.unpackLonE5(packed));
+                }
                 dataset.expandBounds(fp.latE5(), fp.lonE5());
                 pts.add(fp);
             }

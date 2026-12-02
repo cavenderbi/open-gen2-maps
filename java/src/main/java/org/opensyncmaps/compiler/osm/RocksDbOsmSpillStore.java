@@ -78,7 +78,15 @@ public final class RocksDbOsmSpillStore implements Closeable {
     private static final byte[] CF_POIS = "pois".getBytes(StandardCharsets.UTF_8);
     private static final byte[] CF_ADDRESS_POINTS = "address_points".getBytes(StandardCharsets.UTF_8);
 
-    public record RoutableWayRecord(long id, long[] nodeIds, Map<String, String> tags) {}
+    public record RoutableWayRecord(
+            long id,
+            long[] nodeIds,
+            List<OsmInputReader.FixedPoint> points,
+            Map<String, String> tags) {
+        public RoutableWayRecord(long id, long[] nodeIds, Map<String, String> tags) {
+            this(id, nodeIds, null, tags);
+        }
+    }
 
     public interface SpillCursor<T> extends Iterator<T>, AutoCloseable {
         @Override
@@ -207,8 +215,16 @@ public final class RocksDbOsmSpillStore implements Closeable {
     // --- Routable ways ---
 
     public void putRoutableWay(long wayId, long[] nodeIds, Map<String, String> tags) {
+        putRoutableWay(wayId, nodeIds, null, tags);
+    }
+
+    public void putRoutableWay(
+            long wayId,
+            long[] nodeIds,
+            List<OsmInputReader.FixedPoint> points,
+            Map<String, String> tags) {
         byte[] key = keyBe64(routableWaySeq++);
-        byte[] val = encodeRoutableWay(wayId, nodeIds, tags);
+        byte[] val = encodeRoutableWay(wayId, nodeIds, points, tags);
         batchPut(routableWaysCf, key, val);
     }
 
@@ -639,14 +655,29 @@ public final class RocksDbOsmSpillStore implements Closeable {
         return ByteBuffer.allocate(16).order(ByteOrder.BIG_ENDIAN).putLong(hi).putLong(lo).array();
     }
 
-    private static byte[] encodeRoutableWay(long wayId, long[] nodeIds, Map<String, String> tags) {
+    private static byte[] encodeRoutableWay(
+            long wayId,
+            long[] nodeIds,
+            List<OsmInputReader.FixedPoint> points,
+            Map<String, String> tags) {
         try {
-            ByteArrayOutputStream baos = new ByteArrayOutputStream(128 + nodeIds.length * 8);
+            int ptBytes = points != null ? (5 + points.size() * 8) : 1;
+            ByteArrayOutputStream baos = new ByteArrayOutputStream(128 + nodeIds.length * 8 + ptBytes);
             DataOutputStream dos = new DataOutputStream(baos);
             dos.writeLong(wayId);
             dos.writeInt(nodeIds.length);
             for (long nid : nodeIds) {
                 dos.writeLong(nid);
+            }
+            if (points == null) {
+                dos.writeBoolean(false);
+            } else {
+                dos.writeBoolean(true);
+                dos.writeInt(points.size());
+                for (OsmInputReader.FixedPoint fp : points) {
+                    dos.writeInt(fp.latE5());
+                    dos.writeInt(fp.lonE5());
+                }
             }
             if (tags == null || tags.isEmpty()) {
                 dos.writeInt(0);
@@ -673,6 +704,14 @@ public final class RocksDbOsmSpillStore implements Closeable {
             for (int i = 0; i < n; i++) {
                 nodeIds[i] = dis.readLong();
             }
+            List<OsmInputReader.FixedPoint> points = null;
+            if (dis.readBoolean()) {
+                int pn = dis.readInt();
+                points = new ArrayList<>(pn);
+                for (int i = 0; i < pn; i++) {
+                    points.add(new OsmInputReader.FixedPoint(dis.readInt(), dis.readInt()));
+                }
+            }
             int tagCount = dis.readInt();
             Map<String, String> tags;
             if (tagCount == 0) {
@@ -685,7 +724,7 @@ public final class RocksDbOsmSpillStore implements Closeable {
                     tags.put(k, v);
                 }
             }
-            return new RoutableWayRecord(wayId, nodeIds, tags);
+            return new RoutableWayRecord(wayId, nodeIds, points, tags);
         } catch (IOException e) {
             throw new IllegalStateException("Corrupt RoutableWayRecord in RocksDB spill", e);
         }
