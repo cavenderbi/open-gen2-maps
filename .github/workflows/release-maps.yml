@@ -172,8 +172,19 @@ jobs:
         if: steps.filter.outputs.run == 'true'
         run: |
           mkdir -p work
-          curl -fSL --retry 3 --retry-delay 5 -o "work/${{ matrix.name }}.osm.pbf" "${{ matrix.url }}"
-          ls -lh "work/${{ matrix.name }}.osm.pbf"
+          OUT="work/${{ matrix.name }}.osm.pbf"
+          for attempt in 1 2 3 4 5; do
+            if curl -fSL -C - --connect-timeout 30 --speed-limit 10240 --speed-time 60 -o "$OUT" "${{ matrix.url }}"; then
+              break
+            fi
+            if (( attempt == 5 )); then
+              echo "Failed to download ${{ matrix.url }} after 5 attempts"
+              exit 1
+            fi
+            echo "Download interrupted (attempt ${attempt}/5), resuming in 10s..."
+            sleep 10
+          done
+          ls -lh "$OUT"
 
       - name: Compile SD card image
         if: steps.filter.outputs.run == 'true'
@@ -236,8 +247,9 @@ jobs:
           path: release-assets
 
       - name: Verify artifacts and generate SHA-256 checksums
-        working-directory: release-assets
         run: |
+          mkdir -p release-assets
+          cd release-assets
           shopt -s nullglob
           FILES=(*)
           if (( ${#FILES[@]} == 0 )); then
