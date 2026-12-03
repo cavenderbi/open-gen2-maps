@@ -330,4 +330,9 @@ jobs:
             4. *(Optional)* If you want proprietary donor features (`Nuance/` voice recognition, `Gracenote/` album art, `Data/Landmark/` 3D landmarks), use `open-sync-maps-kaitai merge` with your donor card instead of unzipping directly.
 
             Verify archive integrity with `sha256sum -c SHA256SUMS.txt`.
+
+            ### Map Data Attribution & Disclaimers
+            - **OpenStreetMap Attribution**: Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), available under the Open Database License ([ODbL](https://opendatacommons.org/licenses/odbl/)).
+            - **Safety & Warranty Disclaimer**: These pre-compiled map archives and the software used to build them are provided **"AS IS"**, without warranty of any kind. Always obey posted road signs, signals, and local traffic laws; use strictly at your own risk.
+            - **Non-Affiliation**: Independent open-source project; not affiliated with, endorsed by, or sponsored by Ford Motor Company or Telenav.
           files: release-assets/*
