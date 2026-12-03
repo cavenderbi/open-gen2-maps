@@ -1,12 +1,18 @@
-<p>
-  <img src="assets/branding/logo.svg" alt="open-gen2-maps" width="320" />
-</p>
-
 # open-gen2-maps
 
-An open-source reverse-engineering and map-compilation toolchain that compiles OpenStreetMap (OSM) extracts into navigation SD card databases for **Ford SYNC 2 / MyFord Touch (Gen 2 / Wolverine)** head units.
+An open-source reverse-engineering and map-compilation toolchain that compiles OpenStreetMap (OSM) extracts into navigation SD card databases for **Ford SYNC 2 / MyFord Touch & MyLincoln Touch (Gen 2)** head units.
 
-> Printable 20 mm × 25.5 mm SD card label (`NA · 26.12`, featuring the Ford River Rouge Complex in Dearborn, MI): [`assets/branding/sd-label-dearborn-na.svg`](assets/branding/sd-label-dearborn-na.svg) · Square avatar: [`assets/branding/logo-square.svg`](assets/branding/logo-square.svg)
+## Compatible Vehicles
+
+Compatible with 2011–2016 Ford and Lincoln vehicles equipped with the factory **8-inch SYNC 2** (MyFord Touch / MyLincoln Touch) navigation system and an SD card slot in the media hub:
+
+| Brand / Market | Models (Typical Model Years) |
+| --- | --- |
+| **Ford (North America)** | C-Max (2013–2015), Edge (2011–2015), Escape (2013–2015), Expedition (2015–2016), Explorer (2011–2015), F-150 (2013–2015), F-250 / F-350 / F-450 Super Duty (2013–2016), Fiesta (2014–2015), Flex (2013–2015), Focus (2012–2015), Fusion (2013–2016), Mustang (2015), Taurus (2013–2015), Transit / Transit Connect (2014–2015) |
+| **Lincoln (North America)** | MKC (2015), MKS (2013–2016), MKT (2013–2015), MKX (2011–2015), MKZ (2013–2016), Navigator (2015–2016) |
+| **Ford (Europe & ANZ)** | B-Max, C-Max, EcoSport, Edge, Everest, Fiesta, Focus, Galaxy, Kuga, Mondeo, Ranger, S-Max, Territory, Tourneo / Transit (SYNC 2-equipped trims, ~2014–2017 depending on market) |
+
+> **Notes:** Model-year cutoffs vary by region and trim (many 2016 North American models transitioned to SYNC 3, which is **not** supported). Vehicles must have factory navigation enabled on the APIM and use an SD card-based map slot (earlier Gen 1 / hard-drive units and SYNC 3/4 units are incompatible).
 
 ## Current Capabilities
 
