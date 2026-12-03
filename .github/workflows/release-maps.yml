@@ -189,7 +189,7 @@ jobs:
       - name: Compile SD card image
         if: steps.filter.outputs.run == 'true'
         env:
-          JAVA_OPTS: '-Xmx10g'
+          JAVA_OPTS: '-Xmx7g -XX:+ExitOnOutOfMemoryError'
         run: |
           STATE_ARGS=()
           if [[ -n "${{ matrix.state }}" ]]; then

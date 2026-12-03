@@ -159,6 +159,7 @@ public final class OsmInputReader {
         public long waysScanned;
         private STRtree cityBoundaryIndex;
 
+        private final RocksDbOsmSpillStore spillStore;
         private final Cleaner.Cleanable cleanable;
 
         public OsmDataset() {
@@ -167,10 +168,12 @@ public final class OsmInputReader {
             this.turnRestrictions = new ArrayList<>();
             this.pois = new ArrayList<>();
             this.addressPoints = new ArrayList<>();
+            this.spillStore = null;
             this.cleanable = null;
         }
 
         OsmDataset(RocksDbOsmSpillStore spillStore) {
+            this.spillStore = spillStore;
             this.minimapFeatures = spillStore.asMinimapFeatureList();
             this.roadSegments = spillStore.asRoadSegmentList();
             this.turnRestrictions = spillStore.asTurnRestrictionList();
@@ -214,6 +217,33 @@ public final class OsmInputReader {
         /** Resolves the municipal admin_level=8 city name containing {@code (latE5, lonE5)}, or {@code ""}. */
         public String lookupCity(int latE5, int lonE5) {
             return cityBoundaryIndex == null ? "" : lookupCityName(cityBoundaryIndex, latE5, lonE5);
+        }
+
+        /** Releases in-heap minimap feature caches once minimap compilation completes. */
+        public void releaseMinimapFeatures() {
+            if (spillStore != null) {
+                spillStore.clearMinimapCache();
+            } else {
+                minimapFeatures.clear();
+            }
+        }
+
+        /** Releases in-heap road segment caches once Lmore compilation completes. */
+        public void releaseRoadSegments() {
+            if (spillStore != null) {
+                spillStore.clearRoadSegmentsCache();
+            } else {
+                roadSegments.clear();
+            }
+        }
+
+        /** Releases in-heap POI caches once POI synthesis completes. */
+        public void releasePois() {
+            if (spillStore != null) {
+                spillStore.clearPoisCache();
+            } else {
+                pois.clear();
+            }
         }
 
         @Override

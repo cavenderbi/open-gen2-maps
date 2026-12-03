@@ -153,10 +153,14 @@ public final class CardCompilerPipeline {
             Files.write(cfg.outputCardRoot.resolve("SdCard.key"),
                     SyncCardPackager.generateSdCardKey(cfg.sdCardPsn));
 
+            int minimapFeatureCount = dataset.minimapFeatures.size();
+            int roadSegmentCount = dataset.roadSegments.size();
+
             // 2. Minimap 12-level pyramid (run before Lmore to avoid overlapping large heap tables)
             long tMinimap = System.nanoTime();
             MinimapCompiler.compileAllLevels(
                     dataset.minimapFeatures, minimapDir, cfg.minimapLeafTarget, cfg.minimapMaxDepth);
+            dataset.releaseMinimapFeatures();
             logStage("minimap", tMinimap);
 
             // 3 & 7. Run POI synthesis concurrently with Lmore
@@ -198,6 +202,7 @@ public final class CardCompilerPipeline {
                 logStage("lmore", tLmore);
 
                 poiSum = poiFut.get();
+                dataset.releasePois();
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new IOException("Interrupted during card compilation", e);
@@ -226,6 +231,7 @@ public final class CardCompilerPipeline {
             // 6. Address Coding Data/ac/ac.bin (multi-state, >253 auto-coarsening, intersections, house points)
             long tAc = System.nanoTime();
             AcCompileResult acRes = compileAc(cfg, profile, dataset, lmore.edgePlacements(), acDir.resolve("ac.bin"), useStreaming);
+            dataset.releaseRoadSegments();
             logStage("ac", tAc);
 
             SyncCardPackager.writeManifestTxt(
@@ -240,8 +246,8 @@ public final class CardCompilerPipeline {
             return new CompileSummary(
                     cfg.outputCardRoot,
                     lmore.recordCount(),
-                    dataset.roadSegments.size(),
-                    dataset.minimapFeatures.size(),
+                    roadSegmentCount,
+                    minimapFeatureCount,
                     acRes.streetCount(),
                     acRes.bytesWritten(),
                     poiSum.poiCount(),

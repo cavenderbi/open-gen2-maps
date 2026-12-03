@@ -531,6 +531,25 @@ public final class RocksDbOsmSpillStore implements Closeable {
         return addressPoints;
     }
 
+    public void clearMinimapCache() {
+        flush();
+        byte[] maxKey = new byte[]{(byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff,
+                (byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff};
+        try {
+            db.deleteRange(minimapFeaturesCf, writeOptions, new byte[8], maxKey);
+        } catch (RocksDBException e) {
+            throw new IllegalStateException("Failed clearing minimap spill CF", e);
+        }
+    }
+
+    public void clearRoadSegmentsCache() {
+        roadSegments.clearCache();
+    }
+
+    public void clearPoisCache() {
+        pois.clearCache();
+    }
+
     public void flush() {
         if (pendingWrites == 0) {
             return;

@@ -155,7 +155,7 @@ public final class MinimapCompiler {
             spillAllLevelsPreparedSections(sourceFeatures, scratchPaths, tables, scratchBytes);
 
             final String finalIsoNow = isoNow;
-            int threads = Math.min(4, Math.max(1, Runtime.getRuntime().availableProcessors()));
+            int threads = Math.min(2, Math.max(1, Runtime.getRuntime().availableProcessors()));
             java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(threads, r -> {
                 Thread t = new Thread(r, "mmd-level-worker");
                 t.setDaemon(true);
