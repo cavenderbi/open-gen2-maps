@@ -781,6 +781,7 @@ public final class OsmInputReader {
                 dataset.expandBounds(fp.latE5(), fp.lonE5());
                 pts.add(fp);
             }
+            pts = pruneCollinearRoadPoints(pts, 0.5);
             int lenM = Math.max(1, polylineLengthMetres(pts));
             String segCity = city;
             if (segCity.isEmpty() && cityBoundaryIndex != null) {
@@ -792,6 +793,33 @@ public final class OsmInputReader {
                     oneWayFwd, oneWayBwd, roundabout, maxSpeed, ra,
                     segCity, state, county, country, postcode, houseNums));
         }
+    }
+
+    private static List<FixedPoint> pruneCollinearRoadPoints(List<FixedPoint> pts, double maxPerpE5) {
+        int n = pts.size();
+        if (n <= 2) {
+            return pts;
+        }
+        List<FixedPoint> out = new ArrayList<>(n);
+        out.add(pts.get(0));
+        double maxSq = maxPerpE5 * maxPerpE5;
+        for (int i = 1; i < n - 1; i++) {
+            FixedPoint a = out.get(out.size() - 1);
+            FixedPoint b = pts.get(i);
+            FixedPoint c = pts.get(i + 1);
+            double dx = c.lonE5() - a.lonE5();
+            double dy = c.latE5() - a.latE5();
+            double lenSq = dx * dx + dy * dy;
+            if (lenSq == 0.0) {
+                continue;
+            }
+            double cross = (b.lonE5() - a.lonE5()) * dy - (b.latE5() - a.latE5()) * dx;
+            if ((cross * cross) / lenSq > maxSq) {
+                out.add(b);
+            }
+        }
+        out.add(pts.get(n - 1));
+        return out;
     }
 
     private static void maybeAddAddressPoint(
