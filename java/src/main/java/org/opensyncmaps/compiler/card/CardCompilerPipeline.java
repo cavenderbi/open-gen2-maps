@@ -55,7 +55,7 @@ public final class CardCompilerPipeline {
         public boolean enableShortcuts = true;
         public boolean strictRoutingSemantics = false;
         public Path semanticsReportDir;
-        public int minimapLeafTarget = 512;
+        public int minimapLeafTarget = 256;
         public int minimapMaxDepth = 12;
     }
 
