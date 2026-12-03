@@ -545,8 +545,8 @@ public final class MinimapCompiler {
             return level <= 10;
         }
         if (f.kind() == 'A') {
-            if (f.style() == 177) { // building
-                return level <= 4 && geomArea >= 100.0;
+            if (f.style() == 177) { // building: major commercial/civic footprints at street zoom only
+                return level <= 2 && geomArea >= 2_500.0;
             }
             if (f.style() == 93) { // water
                 if (level <= 4) return true;
