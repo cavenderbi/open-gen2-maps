@@ -2,33 +2,26 @@ package org.opensyncmaps.compiler.card;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.KeyFactory;
 import java.security.MessageDigest;
-import java.security.PublicKey;
-import java.security.spec.RSAPublicKeySpec;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.stream.Stream;
-import javax.crypto.Cipher;
 
 import org.opensyncmaps.compiler.traffic.TrafficDataBuilder;
 
 /**
- * Packaging writer emitting Ford SYNC 2 SD card metadata, checksums, stubs, and {@code SdCard.key}.
+ * Packaging writer emitting Ford SYNC 2 SD card metadata, checksums, and stubs.
  */
 public final class SyncCardPackager {
     public static final String DEFAULT_MAP_DATE = "20120813";
     private static final String EMPTY_MD5 = "d41d8cd98f00b204e9800998ecf8427e";
-    private static final String SD_CARD_KEY_MODULUS_HEX = "REDACTED";
-    private static final BigInteger SD_CARD_KEY_EXPONENT = BigInteger.valueOf(0x10001L);
 
     private static final String[] VEHICLE_GROUPS = {
             "c346n", "p473", "cd4", "wolverine4", "wolverine5", "wolverine6", "bev", "p375",
@@ -43,22 +36,6 @@ public final class SyncCardPackager {
     };
 
     private SyncCardPackager() {}
-
-    /**
-     * Generates a 256-byte RSA-2048/PKCS1v1.5 {@code SdCard.key} encrypting decimal CID PSN text.
-     */
-    public static byte[] generateSdCardKey(long psnUint32) {
-        try {
-            BigInteger n = new BigInteger(SD_CARD_KEY_MODULUS_HEX, 16);
-            PublicKey pub = KeyFactory.getInstance("RSA")
-                    .generatePublic(new RSAPublicKeySpec(n, SD_CARD_KEY_EXPONENT));
-            Cipher cipher = Cipher.getInstance("RSA/ECB/PKCS1Padding");
-            cipher.init(Cipher.ENCRYPT_MODE, pub);
-            return cipher.doFinal(Long.toUnsignedString(psnUint32 & 0xffffffffL).getBytes(StandardCharsets.US_ASCII));
-        } catch (Exception e) {
-            throw new IllegalStateException("Failed to encrypt SdCard.key", e);
-        }
-    }
 
     /**
      * Writes {@code Version.txt} using literal CRLF separators and no trailing newline.

@@ -319,14 +319,9 @@ jobs:
 
             ### Installation to Your SD Card
             1. Format a 32 GB+ SD card as **FAT32** (or **exFAT** if supported by your SYNC 2 unit, though FAT32 is recommended).
-            2. Unzip the archive directly into the **root** of the SD card so `Data/`, `Version.txt`, and `SdCard.key` sit at the top level.
-            3. **Important — Replace `SdCard.key` for your SD card's CID PSN:**
-               The archive contains a placeholder `SdCard.key`. Your head unit will reject the card unless `SdCard.key` matches your physical SD card's internal CID Product Serial Number (PSN):
-               - Either keep the `SdCard.key` already bound to that physical SD card, **or**
-               - Generate one using the CLI:
-                 ```bash
-                 open-gen2-maps gen-key --psn 0x<YOUR_SD_PSN> --out /path/to/sd-root/SdCard.key
-                 ```
+            2. Unzip the archive directly into the **root** of the SD card so `Data/` and `Version.txt` sit at the top level.
+            3. **Important — Supply your own `SdCard.key`:**
+               The archive does **not** include `SdCard.key`. Your head unit will reject the card unless a valid `SdCard.key` matching your physical SD card's internal CID Product Serial Number (PSN) is placed at the card root. `open-gen2-maps` does not distribute keys or generate `SdCard.key` files; keep the `SdCard.key` already bound to your existing physical SD card or use an external tool separately.
             4. *(Optional)* If you want proprietary donor features (`Nuance/` voice recognition, `Gracenote/` album art, `Data/Landmark/` 3D landmarks), use `open-gen2-maps merge` with your donor card instead of unzipping directly.
 
             Verify archive integrity with `sha256sum -c SHA256SUMS.txt`.

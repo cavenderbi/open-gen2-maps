@@ -26,7 +26,6 @@ import org.opensyncmaps.kaitai.PoiCategoryTree;
 import org.opensyncmaps.kaitai.PoiDict;
 import org.opensyncmaps.kaitai.PoiMasterRecord;
 import org.opensyncmaps.kaitai.PoiSpellerIndex;
-import org.opensyncmaps.kaitai.SdcardKey;
 import org.opensyncmaps.kaitai.TmdbContainer;
 
 class WakeCardCompilerTest {
@@ -83,11 +82,7 @@ class WakeCardCompilerTest {
         assertFalse(verStr.endsWith("\n"), "Version.txt must have no trailing newline");
         assertTrue(verStr.contains("Map=20120813"));
 
-        try (FileChannelKaitaiStream ks = FileChannelKaitaiStream.openReadOnly(root.resolve("SdCard.key"))) {
-            SdcardKey sdk = new SdcardKey(ks);
-            sdk._read();
-            assertEquals(256, sdk.rsa2048Ciphertext().length);
-        }
+        assertFalse(Files.exists(root.resolve("SdCard.key")));
 
         Path lmore = root.resolve("Data/lmore_data");
         assertEquals(11, Files.size(lmore.resolve("adas.binary")));

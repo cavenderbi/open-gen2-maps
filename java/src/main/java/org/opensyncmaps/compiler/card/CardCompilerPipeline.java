@@ -49,7 +49,6 @@ public final class CardCompilerPipeline {
         public String defaultState = "NC";
         public String defaultCounty = "Wake";
         public String defaultCity = "Raleigh";
-        public long sdCardPsn = 0x9C069B67L;
         public boolean useRocksDb = false;
         public boolean streaming = false;
         public boolean enableShortcuts = true;
@@ -145,13 +144,11 @@ public final class CardCompilerPipeline {
             Files.createDirectories(minimapDir);
             Files.createDirectories(acDir);
 
-            // 1. Package root files & SdCard.key
+            // 1. Package root files
             SyncCardPackager.writeVersionTxt(
                     cfg.outputCardRoot, cfg.region, cfg.subRegion, cfg.version, cfg.mapDate);
             SyncCardPackager.writePartNoAndOptOut(
                     cfg.outputCardRoot, cfg.partNumber, cfg.partRegionLabel);
-            Files.write(cfg.outputCardRoot.resolve("SdCard.key"),
-                    SyncCardPackager.generateSdCardKey(cfg.sdCardPsn));
 
             int minimapFeatureCount = dataset.minimapFeatures.size();
             int roadSegmentCount = dataset.roadSegments.size();

@@ -86,7 +86,7 @@ class FullFeatureParityTest {
         Path naCard = tmp.resolve("na_card");
         assertEquals(0, OpenSyncMapsCli.run(new String[]{
                 "compile", "--osm", osmPath.toString(), "--out", naCard.toString(),
-                "--region", "NA", "--subregion", "NA_UC", "--psn", "12345678"
+                "--region", "NA", "--subregion", "NA_UC"
         }));
 
         byte[] csp = Files.readAllBytes(naCard.resolve("Data/lmore_data/cached_shape_point.binary"));
@@ -120,7 +120,7 @@ class FullFeatureParityTest {
                 "inspect-poi", "--tmdb", naCard.resolve("Data/tmdb").toString(), "--state", "NC", "--category", "15"
         }));
 
-        // 5. Donor merge + gen-key CLI
+        // 5. Donor merge CLI
         Path donorRoot = tmp.resolve("donor");
         for (String rel : DonorCardMerger.REQUIRED_DONOR_PATHS) {
             Files.createDirectories(donorRoot.resolve(rel));
@@ -130,29 +130,23 @@ class FullFeatureParityTest {
         Path mergedCard = tmp.resolve("merged_card");
         assertEquals(0, OpenSyncMapsCli.run(new String[]{
                 "merge", "--donor", donorRoot.toString(), "--compiled", naCard.toString(),
-                "--target", mergedCard.toString(), "--psn", "CAFEBABE", "--keep-compiled-ac", "--keep-compiled-poi"
+                "--target", mergedCard.toString(), "--keep-compiled-ac", "--keep-compiled-poi"
         }));
         assertTrue(Files.exists(mergedCard.resolve("Nuance/donor.txt")));
         assertTrue(Files.exists(mergedCard.resolve("Data/lmore_data/data.binary1")));
         assertTrue(Files.exists(mergedCard.resolve("Data/Images/POI_Category")));
         assertTrue(Files.exists(mergedCard.resolve("Data/junction/junction_image.pkg")));
         assertFalse(Files.exists(mergedCard.resolve("Data/junction/donor.txt")));
-        assertEquals(256, Files.size(mergedCard.resolve("SdCard.key")));
+        assertFalse(Files.exists(mergedCard.resolve("SdCard.key")));
 
         Path mergedKeepDonorAssets = tmp.resolve("merged_keep_donor_assets");
         assertEquals(0, OpenSyncMapsCli.run(new String[]{
                 "merge", "--donor", donorRoot.toString(), "--compiled", naCard.toString(),
-                "--target", mergedKeepDonorAssets.toString(), "--psn", "CAFEBABE",
+                "--target", mergedKeepDonorAssets.toString(),
                 "--keep-compiled-ac", "--keep-compiled-poi", "--keep-donor-assets"
         }));
         assertTrue(Files.exists(mergedKeepDonorAssets.resolve("Data/junction/donor.txt")));
         assertFalse(Files.exists(mergedKeepDonorAssets.resolve("Data/junction/junction_image.pkg")));
-
-        Path genKeyPath = tmp.resolve("standalone.key");
-        assertEquals(0, OpenSyncMapsCli.run(new String[]{
-                "gen-key", "--psn", "DEADBEEF", "--out", genKeyPath.toString()
-        }));
-        assertEquals(256, Files.size(genKeyPath));
 
         // 6. EU & ANZ regional dialect compilations parse via Kaitai with correct attributes
         Path euCard = tmp.resolve("eu_card");

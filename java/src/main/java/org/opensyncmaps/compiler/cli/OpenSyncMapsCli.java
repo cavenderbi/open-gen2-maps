@@ -4,7 +4,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import org.opensyncmaps.compiler.card.CardCompilerPipeline;
 import org.opensyncmaps.compiler.card.DonorCardMerger;
-import org.opensyncmaps.compiler.card.SyncCardPackager;
 import org.opensyncmaps.compiler.osm.GeoJsonRegion;
 import org.opensyncmaps.compiler.osm.InMemoryNodeStore;
 import org.opensyncmaps.compiler.osm.NodeCoordStore;
@@ -15,7 +14,7 @@ import org.opensyncmaps.compiler.routing.RoutingSemantics;
 
 /**
  * Unified command-line interface for compiling OSM extracts, merging donor SD cards,
- * generating {@code SdCard.key}, auditing routing semantics, and inspecting POI indexes.
+ * auditing routing semantics, and inspecting POI indexes.
  */
 public final class OpenSyncMapsCli {
     private OpenSyncMapsCli() {}
@@ -35,7 +34,6 @@ public final class OpenSyncMapsCli {
         return switch (args[0]) {
             case "compile" -> runCompile(args);
             case "merge" -> runMerge(args);
-            case "gen-key" -> runGenKey(args);
             case "inspect-poi" -> runInspectPoi(args);
             case "semantics-check" -> runSemanticsCheck(args);
             default -> {
@@ -62,7 +60,6 @@ public final class OpenSyncMapsCli {
                 case "--state" -> cfg.defaultState = requireVal(args, ++i, "--state");
                 case "--county" -> cfg.defaultCounty = requireVal(args, ++i, "--county");
                 case "--city" -> cfg.defaultCity = requireVal(args, ++i, "--city");
-                case "--psn" -> cfg.sdCardPsn = Long.parseUnsignedLong(stripHex(requireVal(args, ++i, "--psn")), 16);
                 case "--rocksdb" -> cfg.useRocksDb = true;
                 case "--streaming" -> cfg.streaming = true;
                 case "--no-shortcuts" -> cfg.enableShortcuts = false;
@@ -101,7 +98,6 @@ public final class OpenSyncMapsCli {
                 case "--donor" -> opts.donorRoot = Path.of(requireVal(args, ++i, "--donor"));
                 case "--compiled" -> opts.compiledRoot = Path.of(requireVal(args, ++i, "--compiled"));
                 case "--target" -> opts.targetRoot = Path.of(requireVal(args, ++i, "--target"));
-                case "--psn" -> opts.targetCidSerial = Long.parseUnsignedLong(stripHex(requireVal(args, ++i, "--psn")), 16);
                 case "--assets" -> opts.assetsRoot = Path.of(requireVal(args, ++i, "--assets"));
                 case "--keep-compiled-ac" -> opts.keepCompiledAc = true;
                 case "--keep-compiled-poi" -> opts.keepCompiledPoi = true;
@@ -112,40 +108,13 @@ public final class OpenSyncMapsCli {
                 }
             }
         }
-        if (opts.donorRoot == null || opts.compiledRoot == null || opts.targetRoot == null || opts.targetCidSerial == 0) {
-            System.err.println("merge requires --donor, --compiled, --target, and --psn <hex_u32>");
+        if (opts.donorRoot == null || opts.compiledRoot == null || opts.targetRoot == null) {
+            System.err.println("merge requires --donor, --compiled, and --target");
             return 2;
         }
         DonorCardMerger.MergeResult res = DonorCardMerger.merge(opts);
-        System.out.printf("Merged card at %s (donor=%d, compiled=%d, PSN=0x%08X)%n",
-                opts.targetRoot, res.copiedFromDonor().size(), res.copiedFromCompiled().size(),
-                res.generatedSdCardKeyForCidSerial());
-        return 0;
-    }
-
-    private static int runGenKey(String[] args) throws Exception {
-        long psn = 0;
-        Path out = Path.of("SdCard.key");
-        for (int i = 1; i < args.length; i++) {
-            switch (args[i]) {
-                case "--psn" -> psn = Long.parseUnsignedLong(stripHex(requireVal(args, ++i, "--psn")), 16);
-                case "--out" -> out = Path.of(requireVal(args, ++i, "--out"));
-                default -> {
-                    System.err.println("Unknown gen-key option: " + args[i]);
-                    return 2;
-                }
-            }
-        }
-        if (psn == 0) {
-            System.err.println("gen-key requires --psn <hex_u32>");
-            return 2;
-        }
-        byte[] key = SyncCardPackager.generateSdCardKey(psn);
-        if (out.getParent() != null) {
-            Files.createDirectories(out.getParent());
-        }
-        Files.write(out, key);
-        System.out.printf("Wrote %s (%d bytes) for PSN 0x%08X%n", out, key.length, psn);
+        System.out.printf("Merged card at %s (donor=%d, compiled=%d)%n",
+                opts.targetRoot, res.copiedFromDonor().size(), res.copiedFromCompiled().size());
         return 0;
     }
 
@@ -226,17 +195,12 @@ public final class OpenSyncMapsCli {
         return args[idx];
     }
 
-    private static String stripHex(String s) {
-        return s.startsWith("0x") || s.startsWith("0X") ? s.substring(2) : s;
-    }
-
     private static void printUsage() {
         System.out.println("""
                 open-gen2-maps Java compiler CLI
                 Usage:
-                  compile         --osm <file> --out <dir> [--assets <dir>] [--clip <geojson>] [--region NA|EU|ANZ] [--psn <hex>] [--rocksdb] [--streaming] [--no-shortcuts] [--strict-routing]
-                  merge           --donor <dir> --compiled <dir> --target <dir> --psn <hex> [--assets <dir>] [--keep-compiled-ac] [--keep-compiled-poi] [--keep-donor-assets]
-                  gen-key         --psn <hex> [--out SdCard.key]
+                  compile         --osm <file> --out <dir> [--assets <dir>] [--clip <geojson>] [--region NA|EU|ANZ] [--rocksdb] [--streaming] [--no-shortcuts] [--strict-routing]
+                  merge           --donor <dir> --compiled <dir> --target <dir> [--assets <dir>] [--keep-compiled-ac] [--keep-compiled-poi] [--keep-donor-assets]
                   inspect-poi     --tmdb <dir> --category <id> [--state NC] [--lang ENG]
                   semantics-check --osm <file> [--clip <geojson>] [--region NA] [--report-dir <dir>] [--rocksdb]
                 """);

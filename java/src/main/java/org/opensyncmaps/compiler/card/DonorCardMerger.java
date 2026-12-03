@@ -12,8 +12,7 @@ import java.util.List;
 
 /**
  * Classifies and merges donor SD card proprietary directories ({@code Nuance}, {@code Gracenote},
- * {@code Data/junction}, {@code Data/Landmark}, etc.) with compiled map outputs and generates a
- * fresh target-specific {@code SdCard.key}.
+ * {@code Data/junction}, {@code Data/Landmark}, etc.) with compiled map outputs.
  */
 public final class DonorCardMerger {
     public static final List<String> REQUIRED_DONOR_PATHS = List.of(
@@ -40,7 +39,6 @@ public final class DonorCardMerger {
         public Path compiledRoot;
         public Path targetRoot;
         public Path assetsRoot;
-        public long targetCidSerial;
         public boolean keepCompiledAc = false;
         public boolean keepCompiledPoi = false;
         public boolean keepDonorAssets = false;
@@ -50,8 +48,7 @@ public final class DonorCardMerger {
             List<String> copiedFromDonor,
             List<String> copiedFromCompiled,
             List<String> missingRequired,
-            List<String> missingOptional,
-            long generatedSdCardKeyForCidSerial) {}
+            List<String> missingOptional) {}
 
     private DonorCardMerger() {}
 
@@ -64,10 +61,6 @@ public final class DonorCardMerger {
         }
         if (opts.compiledRoot == null || !Files.isDirectory(opts.compiledRoot)) {
             throw new IllegalArgumentException("compiledRoot directory does not exist: " + opts.compiledRoot);
-        }
-        if (opts.targetCidSerial == 0L) {
-            throw new IllegalArgumentException(
-                    "targetCidSerial must not be zero; SdCard.key must be generated for target card PSN");
         }
 
         Files.createDirectories(opts.targetRoot);
@@ -134,14 +127,11 @@ public final class DonorCardMerger {
             copiedCompiled.add("DONTINDX.MSA");
         }
 
-        byte[] key = SyncCardPackager.generateSdCardKey(opts.targetCidSerial);
-        Files.write(opts.targetRoot.resolve("SdCard.key"), key);
-
         if (!missingRequired.isEmpty()) {
             throw new IOException("Donor card is missing required paths: " + missingRequired);
         }
         return new MergeResult(
-                copiedDonor, copiedCompiled, missingRequired, missingOptional, opts.targetCidSerial);
+                copiedDonor, copiedCompiled, missingRequired, missingOptional);
     }
 
     /** Resolves an explicit or repo-local {@code assets/} directory containing {@code Images/} or {@code junction/}. */

@@ -71,9 +71,8 @@ Written last by `SyncCardPackager.writeMd5Manifest`. Contains sorted `<md5_hex> 
 ## `SdCard.key` CID Binding
 
 - **Schema**: [`schemas/sdcard_key.ksy`](../../schemas/sdcard_key.ksy)
-- **Codec**: `SyncCardPackager.generateSdCardKey(long psnUint32)`
 
-`SdCard.key` is a raw 256-byte **RSA-2048 / PKCS#1 v1.5** ciphertext encrypting the unsigned 32-bit decimal ASCII representation of the SD card's **Product Serial Number (PSN)** from its 128-bit CID register (e.g., PSN `0x9C069B67` → ASCII `"2617678695"`), using the head unit's embedded RSA public modulus (`e = 0x10001`).
+`SdCard.key` is a raw 256-byte **RSA-2048 / PKCS#1 v1.5** ciphertext encrypting the unsigned 32-bit decimal ASCII representation of the SD card's **Product Serial Number (PSN)** from its 128-bit CID register (e.g., PSN `0x9C069B67` → ASCII `"2617678695"`), using the head unit's embedded RSA public modulus (`e = 0x10001`). `open-gen2-maps` does **not** distribute keys or generate `SdCard.key` files.
 
 ### Reading Your SD Card's PSN
 
@@ -83,4 +82,4 @@ Because USB Mass Storage card readers do not pass through SDMMC `SEND_CID` comma
   cat /sys/block/mmcblk0/device/cid
   # Extract the 32-bit PSN field (bytes 9..12 of the 16-byte CID, hex chars 18..25)
   ```
-- **Android / Microcontroller**: Read the 16-byte CID register via Android `StorageVolume`/root shell or an Arduino/ESP32 SPI SD sketch, then pass `--psn 0x<PSN>` to `open-gen2-maps gen-key`, `compile`, or `merge`.
+- **Android / Microcontroller**: Read the 16-byte CID register via Android `StorageVolume`/root shell or an Arduino/ESP32 SPI SD sketch, then supply a matching `SdCard.key` at the card root using an external tool.

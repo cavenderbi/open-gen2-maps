@@ -37,8 +37,7 @@ This prints a summary and writes `report.json` and `summary.txt` into `--report-
   --region NA \
   --state NC \
   --county Wake \
-  --city Raleigh \
-  --psn 0x9C069B67
+  --city Raleigh
 ```
 
 ### Large Region / State Extract (`--rocksdb` and `--streaming`)
@@ -52,7 +51,6 @@ For large `.osm.pbf` files, pass `--rocksdb` and `--streaming` so node coordinat
   --clip nc-boundary.geojson \
   --region NA \
   --state NC \
-  --psn 0x9C069B67 \
   --rocksdb \
   --streaming
 ```
@@ -74,7 +72,6 @@ For large `.osm.pbf` files, pass `--rocksdb` and `--streaming` so node coordinat
 | `--state <str>` | `NC` | Fallback state/province code. |
 | `--county <str>` | `Wake` | Fallback county name. |
 | `--city <str>` | `Raleigh` | Fallback city when outside `admin_level=8` boundaries. |
-| `--psn <hex>` | `0x9C069B67` | Target SD card CID PSN (hex `u32`) for `SdCard.key`. |
 | `--rocksdb` | `false` | Use `RocksDbNodeStore` + disk-backed streaming. |
 | `--streaming` | `false` | Spill parsed entities to `RocksDbOsmSpillStore` and use external AC/POI/Lmore builders. |
 | `--no-shortcuts` | `false` | Disable CH shortcut contraction (base `data.binary0` only). |
@@ -93,7 +90,6 @@ To retain proprietary donor assets (`Nuance/`, `Gracenote/`, `Data/Landmark/`, `
   --donor /mnt/donor-sd \
   --compiled /tmp/compiled-wake \
   --target /mnt/target-sd \
-  --psn 0x<TARGET_CARD_PSN> \
   --keep-compiled-ac \
   --keep-compiled-poi
 ```
@@ -101,8 +97,4 @@ To retain proprietary donor assets (`Nuance/`, `Gracenote/`, `Data/Landmark/`, `
 - Without `--keep-compiled-ac` / `--keep-compiled-poi`, `merge` copies `Data/ac` and `Data/tmdb` from `--donor`.
 - `--assets <dir>`: Override the repository `assets/` directory used for `Data/Images/` and `Data/junction/`.
 - `--keep-donor-assets`: Prefer `--donor`'s `Data/Images/` and `Data/junction/` over the repository `assets/` directory.
-- `--psn` is **required** and must be non-zero; `DonorCardMerger` writes a fresh `SdCard.key` for the target card's CID PSN.
-- If you only need to re-key an existing card directory, run:
-  ```bash
-  "$CLI" gen-key --psn 0x<TARGET_CARD_PSN> --out /mnt/target-sd/SdCard.key
-  ```
+- `open-gen2-maps` does **not** distribute cryptographic keys or generate `SdCard.key`; you must supply your own `SdCard.key` matching the target SD card's CID PSN at the card root.

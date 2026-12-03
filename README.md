@@ -33,8 +33,7 @@ CLI subcommands (`org.opensyncmaps.compiler.cli.OpenSyncMapsCli`):
 | Subcommand | Purpose |
 | --- | --- |
 | `compile` | Compile an `.osm` / `.osm.pbf` extract into a SYNC 2 SD card directory (`--rocksdb` / `--streaming` supported). |
-| `merge` | Merge proprietary donor assets (`Nuance`, `Gracenote`, `Data/junction`, `Data/Landmark`, etc.) with compiled map data and write `SdCard.key`. |
-| `gen-key` | Generate a standalone 256-byte `SdCard.key` for a target SD card's hex CID PSN (`--psn <hex>`). |
+| `merge` | Merge proprietary donor assets (`Nuance`, `Gracenote`, `Data/junction`, `Data/Landmark`, etc.) with compiled map data. |
 | `inspect-poi` | Inspect `poi_in_state_speller_*.index` and `category_tree_wolverine_*.map` entries as JSON. |
 | `semantics-check` | Audit OSM routing semantics against passenger-car rules and write `report.json` / `summary.txt`. |
 
@@ -43,11 +42,11 @@ See [docs/guides/compiling-a-card.md](docs/guides/compiling-a-card.md) for full 
 ## Releases
 
 - **CLI Releases** ([`.github/workflows/release-cli.yml`](.github/workflows/release-cli.yml)): Triggered on `v*` tags or manually (`workflow_dispatch`). Publishes `open-gen2-maps-<version>.zip` and `.tar.gz` (requires Java 21+).
-- **Monthly Map Releases** ([`.github/workflows/release-maps.yml`](.github/workflows/release-maps.yml)): Runs on the 1st of each month (or manually) to compile `NA` (`us-northeast`, `us-midwest`, `us-south`, `us-west`), `EU` (`great-britain`, `germany`, `france`), and `ANZ` (`australia-oceania`) archives ready to unzip onto a FAT32 SD card. Replace the placeholder `SdCard.key` in the archive with your SD card's own `SdCard.key` (via `gen-key --psn 0x<YOUR_PSN>`).
+- **Monthly Map Releases** ([`.github/workflows/release-maps.yml`](.github/workflows/release-maps.yml)): Runs on the 1st of each month (or manually) to compile `NA` (`us-northeast`, `us-midwest`, `us-south`, `us-west`), `EU` (`great-britain`, `germany`, `france`), and `ANZ` (`australia-oceania`) archives ready to unzip onto a FAT32 SD card. Archives omit `SdCard.key`; you must supply your own `SdCard.key` matching your card's CID PSN.
 
 ## Known Hardware Limitation: `SdCard.key` and Card CID
 
-Ford SYNC 2 head units reject any SD card without a valid `SdCard.key` at the card root. `SdCard.key` is a 256-byte RSA-2048/PKCS#1 v1.5 ciphertext of the card's decimal **Product Serial Number (PSN)** from its internal CID register.
+Ford SYNC 2 head units reject any SD card without a valid `SdCard.key` at the card root. `SdCard.key` is a 256-byte RSA-2048/PKCS#1 v1.5 ciphertext of the card's decimal **Product Serial Number (PSN)** from its internal CID register. `open-gen2-maps` does **not** distribute cryptographic keys or generate `SdCard.key` files.
 
 **Standard USB card readers cannot read the SD CID register** on Windows, macOS, or Linux because USB Mass Storage bridges do not expose raw SD commands. Reading the CID requires a native SD host controller:
 - A laptop with a direct PCIe/MMC built-in SD slot (`/sys/block/mmcblk*/device/cid` on Linux),
@@ -58,7 +57,7 @@ See [docs/architecture/sd-card-layout.md](docs/architecture/sd-card-layout.md#sd
 
 ## Legal & Scope Notes
 
-- **Scope & Clean-Room Policy**: This repository tracks **original** research notes, Kaitai Struct schemas, and map-compilation software. It does **not** contain and must **never** contain Ford/Telenav copyrighted binaries, DLLs, or official map data (local scratch copies under `samples/` are gitignored). The goal is interoperability with hardware you own using independently produced OpenStreetMap data—not distribution of Ford/Telenav IP. Format documentation is derived from static analysis of official SYNC 2 update packages (e.g., `EA5T-14D544-BA`) and donor card layouts; no encryption is broken (`SdCard.key` uses standard RSA public-key encryption with the head unit's embedded public modulus).
+- **Scope & Clean-Room Policy**: This repository tracks **original** research notes, Kaitai Struct schemas, and map-compilation software. It does **not** contain and must **never** contain Ford/Telenav copyrighted binaries, DLLs, official map data, cryptographic keys, or key-generation tools (local scratch copies under `samples/` are gitignored). The goal is interoperability with hardware you own using independently produced OpenStreetMap data—not distribution of Ford/Telenav IP. Format documentation is derived from static analysis of official SYNC 2 update packages (e.g., `EA5T-14D544-BA`) and donor card layouts.
 - **Non-Affiliation & Trademarks**: This is an independent open-source project and is **not** affiliated with, endorsed by, or sponsored by Ford Motor Company, Telenav, HERE, Nuance, or Gracenote. All product names, trademarks, and registered trademarks (including `Ford`, `SYNC`, and `MyFord Touch`) belong to their respective owners and are used solely to identify hardware compatibility.
 - **Safety & Warranty Disclaimer**: This software and any pre-compiled map databases are provided **"AS IS"**, without warranty of any kind, express or implied. Community-maintained OpenStreetMap data may contain errors, omissions, or outdated routing, speed-limit, or turn-restriction information. Always prioritize real-world road conditions, posted signage, and local traffic laws; do not interact with navigation controls while driving. You use this software and any generated map databases strictly at your own risk.
 - **OpenStreetMap Data & Attribution**: Compiled map outputs are derived from OpenStreetMap data. Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), available under the Open Database License ([ODbL](https://opendatacommons.org/licenses/odbl/)).
