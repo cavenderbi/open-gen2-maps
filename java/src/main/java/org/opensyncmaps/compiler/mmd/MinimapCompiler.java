@@ -535,7 +535,7 @@ public final class MinimapCompiler {
                 if ("driveway".equals(svc)) {
                     return level <= 2 && (!f.name().isEmpty() || len >= 50);
                 }
-                return level <= 4;
+                return level <= 2;
             }
             int rank = ROAD_PRIORITY_RANK.getOrDefault(hw, 1);
             if (level <= 4) return true;
@@ -551,7 +551,8 @@ public final class MinimapCompiler {
                 return level <= 2 && geomArea >= 2_500.0;
             }
             if (f.style() == 93) { // water
-                if (level <= 4) return true;
+                if (level <= 2) return true;
+                if (level <= 4) return geomArea >= 500.0;
                 return geomArea >= 5_000.0;
             }
             return level <= 8 ? geomArea >= 10_000.0 : geomArea >= 200_000.0;
