@@ -202,7 +202,6 @@ jobs:
             --region "${{ matrix.region }}" \
             --subregion "${{ matrix.subregion }}" \
             --version "${{ needs.prepare.outputs.osm_version }}" \
-            --date "${{ needs.prepare.outputs.map_date }}" \
             --country "${{ matrix.country }}" \
             "${STATE_ARGS[@]}" \
             --rocksdb \
