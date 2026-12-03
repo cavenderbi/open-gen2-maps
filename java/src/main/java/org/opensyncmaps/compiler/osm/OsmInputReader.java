@@ -947,9 +947,22 @@ public final class OsmInputReader {
                 && RoutingSemantics.resolveAccess(tags, policy).decision() != RoutingSemantics.Decision.DENY;
     }
 
+    private static final Set<String> NON_NAVIGABLE_POI_VALUES = Set.of(
+            "bench", "waste_basket", "recycling", "vending_machine", "post_box",
+            "bicycle_parking", "drinking_water", "picnic_table", "bbq", "clock",
+            "dog_bin", "hunting_stand");
+
     private static boolean isOsmPoi(Map<String, String> tags) {
-        return tags.containsKey("amenity") || tags.containsKey("shop")
-                || tags.containsKey("tourism") || tags.containsKey("leisure")
+        String amenity = tags.get("amenity");
+        if (amenity != null && NON_NAVIGABLE_POI_VALUES.contains(amenity)) {
+            return false;
+        }
+        String leisure = tags.get("leisure");
+        if (leisure != null && NON_NAVIGABLE_POI_VALUES.contains(leisure)) {
+            return false;
+        }
+        return amenity != null || tags.containsKey("shop")
+                || tags.containsKey("tourism") || leisure != null
                 || tags.containsKey("historic") || tags.containsKey("healthcare")
                 || tags.containsKey("office") || tags.containsKey("craft");
     }
