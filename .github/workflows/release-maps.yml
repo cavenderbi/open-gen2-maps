@@ -171,12 +171,38 @@ jobs:
           chmod +x cli-dist/bin/open-sync-maps-kaitai
 
       - name: Download OSM extract
+        id: osm
         if: steps.filter.outputs.run == 'true'
         run: |
           mkdir -p work
-          OUT="work/${{ matrix.name }}.osm.pbf"
+          if [[ -d /osm-cache && -w /osm-cache ]]; then
+            OSM_FILE="/osm-cache/${{ matrix.name }}-latest.osm.pbf"
+            USE_CACHE=true
+          else
+            OSM_FILE="work/${{ matrix.name }}.osm.pbf"
+            USE_CACHE=false
+          fi
+          echo "osm_file=${OSM_FILE}" >> "$GITHUB_OUTPUT"
+          echo "use_cache=${USE_CACHE}" >> "$GITHUB_OUTPUT"
+
+          REMOTE_MD5=""
+          if curl -fsSL --connect-timeout 15 "${{ matrix.url }}.md5" -o "${OSM_FILE}.remote.md5" 2>/dev/null; then
+            REMOTE_MD5=$(awk '{print $1}' "${OSM_FILE}.remote.md5")
+          fi
+
+          if [[ "$USE_CACHE" == "true" && -f "$OSM_FILE" && -n "$REMOTE_MD5" && -f "${OSM_FILE}.md5" ]]; then
+            LOCAL_MD5=$(awk '{print $1}' "${OSM_FILE}.md5")
+            if [[ "$LOCAL_MD5" == "$REMOTE_MD5" ]]; then
+              echo "Cache hit for ${OSM_FILE} (md5=${REMOTE_MD5})"
+              ls -lh "$OSM_FILE"
+              rm -f "${OSM_FILE}.remote.md5"
+              exit 0
+            fi
+          fi
+
+          PART_FILE="${OSM_FILE}.part"
           for attempt in 1 2 3 4 5; do
-            if curl -fSL -C - --connect-timeout 30 --speed-limit 10240 --speed-time 60 -o "$OUT" "${{ matrix.url }}"; then
+            if curl -fSL -C - --connect-timeout 30 --speed-limit 10240 --speed-time 60 -o "$PART_FILE" "${{ matrix.url }}"; then
               break
             fi
             if (( attempt == 5 )); then
@@ -186,7 +212,18 @@ jobs:
             echo "Download interrupted (attempt ${attempt}/5), resuming in 10s..."
             sleep 10
           done
-          ls -lh "$OUT"
+
+          if [[ -n "$REMOTE_MD5" ]]; then
+            ACTUAL_MD5=$(md5sum "$PART_FILE" | awk '{print $1}')
+            if [[ "$ACTUAL_MD5" != "$REMOTE_MD5" ]]; then
+              echo "MD5 mismatch: got ${ACTUAL_MD5}, expected ${REMOTE_MD5}"
+              rm -f "$PART_FILE"
+              exit 1
+            fi
+            mv "${OSM_FILE}.remote.md5" "${OSM_FILE}.md5"
+          fi
+          mv "$PART_FILE" "$OSM_FILE"
+          ls -lh "$OSM_FILE"
 
       - name: Compile SD card image
         if: steps.filter.outputs.run == 'true'
@@ -198,7 +235,7 @@ jobs:
             STATE_ARGS=(--state "${{ matrix.state }}")
           fi
           cli-dist/bin/open-sync-maps-kaitai compile \
-            --osm "work/${{ matrix.name }}.osm.pbf" \
+            --osm "${{ steps.osm.outputs.osm_file }}" \
             --out "work/card" \
             --assets assets \
             --region "${{ matrix.region }}" \
@@ -208,7 +245,9 @@ jobs:
             "${STATE_ARGS[@]}" \
             --rocksdb \
             --streaming
-          rm -f "work/${{ matrix.name }}.osm.pbf"
+          if [[ "${{ steps.osm.outputs.use_cache }}" != "true" ]]; then
+            rm -f "${{ steps.osm.outputs.osm_file }}"
+          fi
 
       - name: Package SD card archive
         if: steps.filter.outputs.run == 'true'
