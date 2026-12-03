@@ -80,7 +80,7 @@ For large `.osm.pbf` files, pass `--rocksdb` and `--streaming` so node coordinat
 | `--no-shortcuts` | `false` | Disable CH shortcut contraction (base `data.binary0` only). |
 | `--strict-routing` | `false` | Abort with `RoutingSemanticsException` if any `semanticDiagnostics` occur. |
 | `--report-dir <dir>` | `<out>.diagnostics` | Output directory for strict routing reports. |
-| `--minimap-leaf-target <n>` | `512` | Target features per minimap quadtree leaf. |
+| `--minimap-leaf-target <n>` | `256` | Target features per minimap quadtree leaf. |
 | `--minimap-max-depth <n>` | `12` | Maximum minimap quadtree depth. |
 | `--assets <dir>` | auto-detected `assets/` | Override repository `assets/` directory (`Images/`, `junction/`) copied into `Data/`. |
 

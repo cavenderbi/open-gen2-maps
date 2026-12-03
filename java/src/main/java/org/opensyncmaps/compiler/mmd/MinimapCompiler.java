@@ -358,8 +358,8 @@ public final class MinimapCompiler {
     }
 
     /**
-     * Returns Douglas-Peucker simplification tolerance in {@code 1e-5} degree units for {@code level},
-     * or {@code 0.0} for street-level full detail ({@code level <= 2}).
+     * Returns Douglas-Peucker simplification tolerance in {@code 1e-5} degree units for {@code level}
+     * (~1.5 m at {@code L2} to ~500 m at {@code L12+}).
      */
     public static double simplificationToleranceE5(int level) {
         if (level >= 12) return 500.0;
@@ -368,7 +368,7 @@ public final class MinimapCompiler {
         if (level >= 6) return 25.0;
         if (level == 5) return 15.0;
         if (level == 4) return 5.0;
-        return 0.0;
+        return 1.5;
     }
 
     /**
