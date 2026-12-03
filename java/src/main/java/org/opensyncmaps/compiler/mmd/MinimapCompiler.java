@@ -359,13 +359,15 @@ public final class MinimapCompiler {
 
     /**
      * Returns Douglas-Peucker simplification tolerance in {@code 1e-5} degree units for {@code level},
-     * or {@code 0.0} for full-detail zoom levels ({@code level < 6}).
+     * or {@code 0.0} for street-level full detail ({@code level <= 2}).
      */
     public static double simplificationToleranceE5(int level) {
         if (level >= 12) return 500.0;
         if (level >= 10) return 200.0;
         if (level >= 8) return 75.0;
         if (level >= 6) return 25.0;
+        if (level == 5) return 15.0;
+        if (level == 4) return 5.0;
         return 0.0;
     }
 
@@ -561,10 +563,12 @@ public final class MinimapCompiler {
     }
 
     private static int toleranceBucket(int level) {
-        if (level >= 12) return 4;
-        if (level >= 10) return 3;
-        if (level >= 8) return 2;
-        if (level >= 6) return 1;
+        if (level >= 12) return 6;
+        if (level >= 10) return 5;
+        if (level >= 8) return 4;
+        if (level >= 6) return 3;
+        if (level == 5) return 2;
+        if (level == 4) return 1;
         return 0;
     }
 
@@ -607,13 +611,13 @@ public final class MinimapCompiler {
                 streams[li] = new BufferedOutputStream(Channels.newOutputStream(channels[li]), 65_536);
             }
 
-            Geometry[] simplifiedByTol = new Geometry[5];
-            int[] minLatByTol = new int[5];
-            int[] maxLatByTol = new int[5];
-            int[] minLonByTol = new int[5];
-            int[] maxLonByTol = new int[5];
-            byte[][] namedBytesByTol = new byte[5][];
-            byte[][] unnamedBytesByTol = new byte[5][];
+            Geometry[] simplifiedByTol = new Geometry[7];
+            int[] minLatByTol = new int[7];
+            int[] maxLatByTol = new int[7];
+            int[] minLonByTol = new int[7];
+            int[] maxLonByTol = new int[7];
+            byte[][] namedBytesByTol = new byte[7][];
+            byte[][] unnamedBytesByTol = new byte[7][];
 
             int pass2Idx = 0;
             for (OsmInputReader.MinimapFeature f : features) {
