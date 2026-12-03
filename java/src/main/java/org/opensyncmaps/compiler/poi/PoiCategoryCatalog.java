@@ -4,7 +4,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Maps OSM POI tags into open-sync-maps numeric category IDs (1..247), aligned 1:1 with
+ * Maps OSM POI tags into open-gen2-maps numeric category IDs (1..247), aligned 1:1 with
  * all 247 POI/feature symbols in {@code openstreetmap-carto/symbols} and
  * {@code Data/Images/POI_Category/<id>.png}.
  */

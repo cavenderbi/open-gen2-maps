@@ -343,4 +343,4 @@ cd565b54b67643432718250b8a4149bb  ./POI_Category/97.png
 c2a2df0d8df46ec0b82ef4fe38c549e8  ./POI_Category/99.png
 a133c3e6d9cd1e852f613b0f8e4473c3  ./combined_poi_icons.png
 36bf9cbf2943aa6bda3bc8a9aae29037  ./combined_road_icons.png
-16419c55549a83498e78647da437e51a  ./version.txt
+9ab8eb9c43516d16e0b94c2497f8a3d7  ./version.txt

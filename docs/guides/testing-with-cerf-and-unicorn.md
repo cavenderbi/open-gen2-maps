@@ -1,6 +1,6 @@
 # Testing with CERF and Unicorn
 
-`open-sync-maps` validates binary compatibility at three levels:
+`open-gen2-maps` validates binary compatibility at three levels:
 1. **JUnit + Kaitai Struct tests** (`gradle -p java test`) — verifies round-trip serialization and schema conformance against [`schemas/*.ksy`](../../schemas/).
 2. **Unicorn ARM pre-boot probes** — executes the real compiled ARMv4/Thumb functions from `NavMapPluginMyGlobal.dll` directly in Python/Unicorn without booting a full WinCE image.
 3. **CERF headless WinCE emulation** — runs the full SYNC 2 shell (`Nav.swf` + `NavMapPluginMyGlobal.dll`) against compiled SD cards to verify rendering, address search, POI search, routing, and turn-by-turn guidance.

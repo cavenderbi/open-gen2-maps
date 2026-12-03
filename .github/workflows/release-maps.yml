@@ -165,10 +165,10 @@ jobs:
         run: |
           mkdir -p cli-dist
           gh release download "${{ needs.prepare.outputs.cli_tag }}" \
-            --pattern "open-sync-maps-kaitai-*.tar.gz" \
+            --pattern "open-gen2-maps-*.tar.gz" \
             --dir cli-dist
-          tar -xzf cli-dist/open-sync-maps-kaitai-*.tar.gz -C cli-dist --strip-components=1
-          chmod +x cli-dist/bin/open-sync-maps-kaitai
+          tar -xzf cli-dist/open-gen2-maps-*.tar.gz -C cli-dist --strip-components=1
+          chmod +x cli-dist/bin/open-gen2-maps
 
       - name: Download OSM extract
         id: osm
@@ -234,7 +234,7 @@ jobs:
           if [[ -n "${{ matrix.state }}" ]]; then
             STATE_ARGS=(--state "${{ matrix.state }}")
           fi
-          cli-dist/bin/open-sync-maps-kaitai compile \
+          cli-dist/bin/open-gen2-maps compile \
             --osm "${{ steps.osm.outputs.osm_file }}" \
             --out "work/card" \
             --assets assets \
@@ -253,7 +253,7 @@ jobs:
         if: steps.filter.outputs.run == 'true'
         run: |
           mkdir -p dist
-          ARCHIVE_BASE="open-sync-maps-${{ matrix.name }}-${{ needs.prepare.outputs.map_month }}"
+          ARCHIVE_BASE="open-gen2-maps-${{ matrix.name }}-${{ needs.prepare.outputs.map_month }}"
           (cd work/card && zip -r -6 "../../dist/${ARCHIVE_BASE}.zip" .)
           SIZE_BYTES=$(stat -c%s "dist/${ARCHIVE_BASE}.zip")
           MAX_BYTES=$((1950 * 1024 * 1024))
@@ -303,7 +303,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare.outputs.release_tag }}
-          name: "Open Sync Maps — ${{ needs.prepare.outputs.map_month }}"
+          name: "open-gen2-maps — ${{ needs.prepare.outputs.map_month }}"
           generate_release_notes: false
           body: |
             ## Monthly Map Release (${{ needs.prepare.outputs.map_month }})
@@ -325,9 +325,9 @@ jobs:
                - Either keep the `SdCard.key` already bound to that physical SD card, **or**
                - Generate one using the CLI:
                  ```bash
-                 open-sync-maps-kaitai gen-key --psn 0x<YOUR_SD_PSN> --out /path/to/sd-root/SdCard.key
+                 open-gen2-maps gen-key --psn 0x<YOUR_SD_PSN> --out /path/to/sd-root/SdCard.key
                  ```
-            4. *(Optional)* If you want proprietary donor features (`Nuance/` voice recognition, `Gracenote/` album art, `Data/Landmark/` 3D landmarks), use `open-sync-maps-kaitai merge` with your donor card instead of unzipping directly.
+            4. *(Optional)* If you want proprietary donor features (`Nuance/` voice recognition, `Gracenote/` album art, `Data/Landmark/` 3D landmarks), use `open-gen2-maps merge` with your donor card instead of unzipping directly.
 
             Verify archive integrity with `sha256sum -c SHA256SUMS.txt`.
 

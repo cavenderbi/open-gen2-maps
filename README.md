@@ -1,8 +1,8 @@
 <p>
-  <img src="assets/branding/logo.svg" alt="open-sync-maps" width="320" />
+  <img src="assets/branding/logo.svg" alt="open-gen2-maps" width="320" />
 </p>
 
-# open-sync-maps
+# open-gen2-maps
 
 An open-source reverse-engineering and map-compilation toolchain that compiles OpenStreetMap (OSM) extracts into navigation SD card databases for **Ford SYNC 2 / MyFord Touch (Gen 2 / Wolverine)** head units.
 
@@ -25,7 +25,7 @@ Requires Java 21+ and Gradle (or the Gradle wrapper/installation in your environ
 
 ```bash
 gradle -p java test installDist
-java/build/install/open-sync-maps-kaitai/bin/open-sync-maps-kaitai --help
+java/build/install/open-gen2-maps/bin/open-gen2-maps --help
 ```
 
 CLI subcommands (`org.opensyncmaps.compiler.cli.OpenSyncMapsCli`):
@@ -42,7 +42,7 @@ See [docs/guides/compiling-a-card.md](docs/guides/compiling-a-card.md) for full 
 
 ## Releases
 
-- **CLI Releases** ([`.github/workflows/release-cli.yml`](.github/workflows/release-cli.yml)): Triggered on `v*` tags or manually (`workflow_dispatch`). Publishes `open-sync-maps-kaitai-<version>.zip` and `.tar.gz` (requires Java 21+).
+- **CLI Releases** ([`.github/workflows/release-cli.yml`](.github/workflows/release-cli.yml)): Triggered on `v*` tags or manually (`workflow_dispatch`). Publishes `open-gen2-maps-<version>.zip` and `.tar.gz` (requires Java 21+).
 - **Monthly Map Releases** ([`.github/workflows/release-maps.yml`](.github/workflows/release-maps.yml)): Runs on the 1st of each month (or manually) to compile `NA` (`us-northeast`, `us-midwest`, `us-south`, `us-west`), `EU` (`great-britain`, `germany`, `france`), and `ANZ` (`australia-oceania`) archives ready to unzip onto a FAT32 SD card. Replace the placeholder `SdCard.key` in the archive with your SD card's own `SdCard.key` (via `gen-key --psn 0x<YOUR_PSN>`).
 
 ## Known Hardware Limitation: `SdCard.key` and Card CID

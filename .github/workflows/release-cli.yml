@@ -53,27 +53,27 @@ jobs:
 
       - name: Generate SHA-256 checksums
         working-directory: java/build/distributions
-        run: sha256sum open-sync-maps-kaitai-* > SHA256SUMS.txt
+        run: sha256sum open-gen2-maps-* > SHA256SUMS.txt
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
-          name: "open-sync-maps CLI ${{ steps.meta.outputs.tag }}"
+          name: "open-gen2-maps CLI ${{ steps.meta.outputs.tag }}"
           generate_release_notes: true
           body: |
-            ## `open-sync-maps-kaitai` CLI (${{ steps.meta.outputs.tag }})
+            ## `open-gen2-maps` CLI (${{ steps.meta.outputs.tag }})
 
             Requires **Java 21+** on Linux, macOS, or Windows.
 
             ### Quickstart
-            1. Download and extract `open-sync-maps-kaitai-${{ steps.meta.outputs.version }}.zip` (or `.tar.gz`).
-            2. Run the launcher in `open-sync-maps-kaitai-${{ steps.meta.outputs.version }}/bin/`:
-               - Linux/macOS: `./bin/open-sync-maps-kaitai --help`
-               - Windows: `.\bin\open-sync-maps-kaitai.bat --help`
+            1. Download and extract `open-gen2-maps-${{ steps.meta.outputs.version }}.zip` (or `.tar.gz`).
+            2. Run the launcher in `open-gen2-maps-${{ steps.meta.outputs.version }}/bin/`:
+               - Linux/macOS: `./bin/open-gen2-maps --help`
+               - Windows: `.\bin\open-gen2-maps.bat --help`
 
             Verify integrity with `sha256sum -c SHA256SUMS.txt`.
           files: |
-            java/build/distributions/open-sync-maps-kaitai-${{ steps.meta.outputs.version }}.zip
-            java/build/distributions/open-sync-maps-kaitai-${{ steps.meta.outputs.version }}.tar.gz
+            java/build/distributions/open-gen2-maps-${{ steps.meta.outputs.version }}.zip
+            java/build/distributions/open-gen2-maps-${{ steps.meta.outputs.version }}.tar.gz
             java/build/distributions/SHA256SUMS.txt

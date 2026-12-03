@@ -1,5 +1,5 @@
 [WJVIMAGE Information]
 Build Number: WJVIMAGE-OSM-OPENGRAPHICS-1.0.0-20261129162059
-Compiler Version: open-sync-maps-1.0.0
+Compiler Version: open-gen2-maps-1.0.0
 Cover Countries: 
-Data absolute path: open-sync-maps/assets/junction
+Data absolute path: open-gen2-maps/assets/junction

@@ -1,6 +1,6 @@
 # Architecture Overview
 
-`open-sync-maps` compiles OpenStreetMap (`.osm` XML or `.osm.pbf`) extracts into the multi-database directory layout expected by the Ford SYNC 2 (Wolverine) navigation engine (`NavMapPluginMyGlobal.dll` / `NavMapPluginMyEarly.dll`).
+`open-gen2-maps` compiles OpenStreetMap (`.osm` XML or `.osm.pbf`) extracts into the multi-database directory layout expected by the Ford SYNC 2 (Wolverine) navigation engine (`NavMapPluginMyGlobal.dll` / `NavMapPluginMyEarly.dll`).
 
 ## End-to-End Compilation Pipeline
 
@@ -47,4 +47,4 @@ At runtime, the Flash HMI (`Nav.swf`) communicates with `NavMapPluginMyGlobal.dl
 | **Address Search** | `Data/ac/ac.bin` | Country/state/city/street/ZIP/house-number/intersection autocomplete and coordinate resolution. |
 | **POI Search** | `Data/tmdb/*` | Category browsing, state/nearby/phone speller search, and spatial POI lookup. |
 | **Traffic / ADAS** | `Data/traffic_data/*`, `lmore_data/adas.binary` | Historical/TMC speed profiles and Electronic Horizon (ADASIS v2) attributes (compiled as valid empty stubs by default). |
-| **Donor-Only Assets** | `Nuance/`, `Gracenote/`, `Data/junction/`, `Data/Landmark/`, `Data/WCities_Images/`, `Data/Images/` | Voice ASR models, media metadata, junction view PNGs, 3D landmarks, and icons; preserved from a donor card via `open-sync-maps-kaitai merge`. |
+| **Donor-Only Assets** | `Nuance/`, `Gracenote/`, `Data/junction/`, `Data/Landmark/`, `Data/WCities_Images/`, `Data/Images/` | Voice ASR models, media metadata, junction view PNGs, 3D landmarks, and icons; preserved from a donor card via `open-gen2-maps merge`. |

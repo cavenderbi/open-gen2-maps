@@ -1,6 +1,6 @@
 # Compiling a Navigation SD Card
 
-This guide covers building the Java toolchain and running [`OpenSyncMapsCli`](../../java/src/main/java/org/opensyncmaps/compiler/cli/OpenSyncMapsCli.java) (`open-sync-maps-kaitai`) to compile OpenStreetMap data and optionally merge it with a donor card.
+This guide covers building the Java toolchain and running [`OpenSyncMapsCli`](../../java/src/main/java/org/opensyncmaps/compiler/cli/OpenSyncMapsCli.java) (`open-gen2-maps`) to compile OpenStreetMap data and optionally merge it with a donor card.
 
 ## 1. Build the CLI
 
@@ -8,7 +8,7 @@ Requires Java 21+ and Gradle:
 
 ```bash
 gradle -p java test installDist
-CLI=java/build/install/open-sync-maps-kaitai/bin/open-sync-maps-kaitai
+CLI=java/build/install/open-gen2-maps/bin/open-gen2-maps
 "$CLI" --help
 ```
 

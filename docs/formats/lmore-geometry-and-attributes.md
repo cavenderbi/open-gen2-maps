@@ -98,5 +98,5 @@ Sections: `0` Timezone rules, `1` Calendar ASTs, `2` Speed strings (`<v>%VD=1/2/
 
 ## 6. Known Gaps / Unpopulated Fields
 
-- **F11 ADASIS `bit9` extension**: `lmore_shapes_attribute.ksy` models the EU `f11_bit9_extension` (slope, curvature, heading change) found on F11; `open-sync-maps` does not populate ADASIS geometric profiles from OSM.
+- **F11 ADASIS `bit9` extension**: `lmore_shapes_attribute.ksy` models the EU `f11_bit9_extension` (slope, curvature, heading change) found on F11; `open-gen2-maps` does not populate ADASIS geometric profiles from OSM.
 - **Phonemes**: `seg_section` supports phoneme bitmaps and UTF-8/phoneme strings, though OSM inputs typically do not supply ASR phoneme transcriptions.

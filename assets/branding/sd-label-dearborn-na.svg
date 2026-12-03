@@ -1139,7 +1139,7 @@
       </g>
 
       <!-- Wordmark & Release Tag -->
-      <text x="49" y="22.5" font-family="Inter, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13.8" font-weight="700" fill="#F8FAFC" letter-spacing="-0.2">open-sync-maps</text>
+      <text x="49" y="22.5" font-family="Inter, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13.8" font-weight="700" fill="#F8FAFC" letter-spacing="-0.2">open-gen2-maps</text>
       <text x="50" y="35.5" font-family="Inter, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="8.2" font-weight="600" fill="#94A3B8" letter-spacing="1.1">NA · 26.12</text>
     </g>
   </g>

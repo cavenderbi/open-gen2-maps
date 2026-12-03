@@ -128,7 +128,7 @@ public final class SyncCardPackager {
                 .append("shortest\n")
                 .append("OpenStreetMap\n")
                 .append(region).append('\n')
-                .append("open-sync-maps\n")
+                .append("open-gen2-maps\n")
                 .append("0\n0\n0\n0\n");
         Files.writeString(lmoreDir.resolve("layer_info.txt"), sb.toString(), StandardCharsets.US_ASCII);
     }
@@ -152,7 +152,7 @@ public final class SyncCardPackager {
         StringBuilder sb = new StringBuilder();
         sb.append("Source TXD:\nYear=").append(year)
                 .append("\nVendor=OpenStreetMap\nRegion=").append(regionProfile.regionCode)
-                .append("\nProject=open-sync-maps\n\n")
+                .append("\nProject=open-gen2-maps\n\n")
                 .append("Feature Name\tIs Configured\tHas Data\n");
         for (String f : MANIFEST_FEATURES) {
             boolean enabled = switch (f) {

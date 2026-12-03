@@ -22,7 +22,7 @@
   - [`TrafficDataBuilder.java`](../../java/src/main/java/org/opensyncmaps/compiler/traffic/TrafficDataBuilder.java)
   - [`SyncCardPackager.java`](../../java/src/main/java/org/opensyncmaps/compiler/card/SyncCardPackager.java) (`writeDynamicSpeedTrafficData`, `writeAdasAbsent`)
 - **Endianness / Compression**: Little-endian headers; MSB-first bitfields inside `adas.binary` (`lmore_adas.ksy`) and SC edge references (`traffic_sc.ksy`).
-- **Status**: All 7 formats fully specified in `.ksy`; `open-sync-maps` emits valid empty DynamicSpeed/TMC files and an 11-byte `adas.binary` stub by default.
+- **Status**: All 7 formats fully specified in `.ksy`; `open-gen2-maps` emits valid empty DynamicSpeed/TMC files and an 11-byte `adas.binary` stub by default.
 
 ## 2. Purpose & Role in Navigation
 

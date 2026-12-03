@@ -401,7 +401,7 @@ class AcScaleAndJurisdictionTest {
 
         Files.write(lmoreDir.resolve("adas.binary"), emptyBytes);
         Files.write(lmoreDir.resolve("data.binary0"), largeBytes);
-        Files.writeString(lmoreDir.resolve("sub/info.txt"), "open-sync-maps");
+        Files.writeString(lmoreDir.resolve("sub/info.txt"), "open-gen2-maps");
 
         SyncCardPackager.writeMd5Manifest(lmoreDir);
 

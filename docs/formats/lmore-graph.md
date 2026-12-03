@@ -99,4 +99,4 @@ A record with `key_lo = 0x00000011` (`depth = 17`), `key_hi = 0x04000000` (`fami
 ## 6. Known Gaps / Unpopulated Fields
 
 - `second_index.binary`: `reserved_top2` (bits `63..62` of `key_hi`) is always `0` across all donor corpora (`A4`, `A12`, `F11`, `K8`).
-- `shortcuts_index.binary`: In `open-sync-maps`, `shortcuts_index.binary` is emitted in valid format alongside `shortcuts.binary`; `RCM` eco/acc weights default to compiled shortcut weights.
+- `shortcuts_index.binary`: In `open-gen2-maps`, `shortcuts_index.binary` is emitted in valid format alongside `shortcuts.binary`; `RCM` eco/acc weights default to compiled shortcut weights.

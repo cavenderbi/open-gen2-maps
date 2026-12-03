@@ -1,6 +1,6 @@
 # Documentation Index
 
-Welcome to the `open-sync-maps` technical documentation.
+Welcome to the `open-gen2-maps` technical documentation.
 
 ## Reading Guide
 
@@ -35,5 +35,5 @@ Each format specification follows a 6-section layout and links to the authoritat
 
 | Document | Summary |
 | --- | --- |
-| [compiling-a-card.md](guides/compiling-a-card.md) | Running `open-sync-maps-kaitai compile` and `merge` (including `--streaming` and `--rocksdb`). |
+| [compiling-a-card.md](guides/compiling-a-card.md) | Running `open-gen2-maps compile` and `merge` (including `--streaming` and `--rocksdb`). |
 | [testing-with-cerf-and-unicorn.md](guides/testing-with-cerf-and-unicorn.md) | JUnit/Kaitai tests, Unicorn ARM pre-boot probes, and headless CERF verification. |

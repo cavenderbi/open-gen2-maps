@@ -232,7 +232,7 @@ public final class OpenSyncMapsCli {
 
     private static void printUsage() {
         System.out.println("""
-                open-sync-maps Java compiler CLI
+                open-gen2-maps Java compiler CLI
                 Usage:
                   compile         --osm <file> --out <dir> [--assets <dir>] [--clip <geojson>] [--region NA|EU|ANZ] [--psn <hex>] [--rocksdb] [--streaming] [--no-shortcuts] [--strict-routing]
                   merge           --donor <dir> --compiled <dir> --target <dir> --psn <hex> [--assets <dir>] [--keep-compiled-ac] [--keep-compiled-poi] [--keep-donor-assets]

@@ -47,7 +47,7 @@ A compiled or merged SYNC 2 navigation SD card uses a FAT32/exFAT filesystem wit
         └── tmcid_location_info.binary
 ```
 
-When using `open-sync-maps-kaitai merge`, proprietary donor directories are also copied from the donor card:
+When using `open-gen2-maps merge`, proprietary donor directories are also copied from the donor card:
 - **Required**: `Gracenote/`, `Nuance/`, `Data/junction/`, `Data/Landmark/`, `Data/WCities_Images/` (plus `Data/ac/` and `Data/tmdb/` unless `--keep-compiled-ac` / `--keep-compiled-poi` are passed).
 - **Optional**: `Data/Images/`.
 
@@ -83,4 +83,4 @@ Because USB Mass Storage card readers do not pass through SDMMC `SEND_CID` comma
   cat /sys/block/mmcblk0/device/cid
   # Extract the 32-bit PSN field (bytes 9..12 of the 16-byte CID, hex chars 18..25)
   ```
-- **Android / Microcontroller**: Read the 16-byte CID register via Android `StorageVolume`/root shell or an Arduino/ESP32 SPI SD sketch, then pass `--psn 0x<PSN>` to `open-sync-maps-kaitai gen-key`, `compile`, or `merge`.
+- **Android / Microcontroller**: Read the 16-byte CID register via Android `StorageVolume`/root shell or an Arduino/ESP32 SPI SD sketch, then pass `--psn 0x<PSN>` to `open-gen2-maps gen-key`, `compile`, or `merge`.
