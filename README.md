@@ -1,6 +1,12 @@
+<p>
+  <img src="assets/branding/logo.svg" alt="open-sync-maps" width="320" />
+</p>
+
 # open-sync-maps
 
 An open-source reverse-engineering and map-compilation toolchain that compiles OpenStreetMap (OSM) extracts into navigation SD card databases for **Ford SYNC 2 / MyFord Touch (Gen 2 / Wolverine)** head units.
+
+> Printable 20 mm × 25.5 mm SD card label (`NA · 26.12`, featuring the Ford River Rouge Complex in Dearborn, MI): [`assets/branding/sd-label-dearborn-na.svg`](assets/branding/sd-label-dearborn-na.svg) · Square avatar: [`assets/branding/logo-square.svg`](assets/branding/logo-square.svg)
 
 ## Current Capabilities
 
