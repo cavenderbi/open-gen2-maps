@@ -70,10 +70,11 @@ jobs:
   build-maps:
     name: Compile ${{ matrix.name }}
     needs: prepare
-    runs-on: ubuntu-latest
-    timeout-minutes: 360
+    runs-on: [self-hosted, Linux, X64, ser5]
+    timeout-minutes: 720
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         include:
           - name: us-northeast
@@ -138,11 +139,12 @@ jobs:
             echo "run=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Free runner disk space
+      - name: Clean previous work directories
         if: steps.filter.outputs.run == 'true'
         run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /usr/local/.ghcup || true
-          df -h
+          rm -rf work dist cli-dist /tmp/osm-java-tmp
+          mkdir -p /tmp/osm-java-tmp
+          df -h /work /tmp
 
       - name: Checkout repository (for assets/)
         if: steps.filter.outputs.run == 'true'
@@ -189,7 +191,7 @@ jobs:
       - name: Compile SD card image
         if: steps.filter.outputs.run == 'true'
         env:
-          JAVA_OPTS: '-Xmx7g -XX:+ExitOnOutOfMemoryError'
+          JAVA_OPTS: '-Xmx12g -XX:+ExitOnOutOfMemoryError -Djava.io.tmpdir=/tmp/osm-java-tmp'
         run: |
           STATE_ARGS=()
           if [[ -n "${{ matrix.state }}" ]]; then
