@@ -1,0 +1,75 @@
+name: Map / Head Unit Issue
+description: Report a routing, search, rendering, or compatibility defect on a SYNC 2 head unit or emulator.
+title: "[Map]: "
+labels: ["bug", "map"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this template for issues with compiled maps in a vehicle or emulator. For CLI/build errors, use **Compiler / CLI Issue**.
+        > **Note:** Do **not** attach copyrighted Ford/Telenav binaries, official map data, or `SdCard.key` / cryptographic keys.
+
+  - type: dropdown
+    id: environment
+    attributes:
+      label: Where did the issue occur?
+      options:
+        - SYNC 2 Head Unit (in vehicle)
+        - CERF / WinCE Emulator
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the defect (e.g., routing failure, missing street/POI, crash, rendering glitch) and what you expected.
+    validations:
+      required: true
+
+  - type: input
+    id: vehicle
+    attributes:
+      label: Vehicle (Make, Model, Year, Market)
+      description: Found on vehicle (leave blank or `N/A` if emulator-only).
+      placeholder: e.g., 2014 Ford Fusion Titanium (North America)
+
+  - type: input
+    id: sync-version
+    attributes:
+      label: SYNC 2 Firmware / CCPU Version
+      description: Found in Settings -> System -> System Information.
+      placeholder: e.g., 3.10 (16180)
+
+  - type: input
+    id: map-source
+    attributes:
+      label: Map Release or Build
+      description: Monthly release archive name (or `open-gen2-maps` commit + OSM extract + dialect `NA`/`EU`/`ANZ`, and whether donor assets were merged).
+      placeholder: e.g., us-south 2026-12 (NA) or custom build from main
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      description: Origin/destination, search query, or steps in the navigation UI.
+    validations:
+      required: true
+
+  - type: textarea
+    id: media
+    attributes:
+      label: Photos or Screenshots
+      description: Drag and drop photos of the SYNC 2 screen or emulator screenshots here.
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Pre-submission Checklist
+      options:
+        - label: I am not attaching copyrighted Ford/Telenav binaries, official map files, or `SdCard.key` / cryptographic keys.
+          required: true
+        - label: If testing on a vehicle, the SD card has a valid `SdCard.key` for its CID (this is not an unkeyed-card rejection).
+          required: false

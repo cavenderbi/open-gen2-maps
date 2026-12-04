@@ -1,0 +1,60 @@
+name: Compiler / CLI Issue
+description: Report a bug, crash, or unexpected output from the map compiler, CLI tools, or Kaitai schemas.
+title: "[Compiler]: "
+labels: ["bug", "compiler"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this template for issues running `open-gen2-maps` (`compile`, `merge`, `inspect-poi`, `semantics-check`) or schema/build problems. For in-car or emulator map issues, use **Map / Head Unit Issue**.
+        > **Note:** Do **not** attach copyrighted Ford/Telenav binaries, official map data, or `SdCard.key` / cryptographic keys.
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the error or unexpected output, and what you expected instead.
+    validations:
+      required: true
+
+  - type: input
+    id: command
+    attributes:
+      label: CLI Command & Flags
+      description: The exact command you ran.
+      placeholder: e.g., open-gen2-maps compile --dialect NA --rocksdb ...
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Version & Environment
+      description: "`open-gen2-maps` release/commit, Java version, and OS."
+      placeholder: e.g., v0.1.0 (or commit abc1234), Java 21, Ubuntu 24.04
+    validations:
+      required: true
+
+  - type: input
+    id: input-data
+    attributes:
+      label: Input Data
+      description: OSM extract source/date (e.g., Geofabrik `north-carolina-latest.osm.pbf`) and donor version if using `merge` (e.g., `A12`).
+      placeholder: e.g., Geofabrik north-carolina-latest.osm.pbf (2026-12-01)
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: CLI Output / Stack Trace
+      description: Paste the relevant terminal output or stack trace.
+      render: shell
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Pre-submission Checklist
+      options:
+        - label: I am not attaching copyrighted Ford/Telenav binaries, official map files, or `SdCard.key` / cryptographic keys.
+          required: true
