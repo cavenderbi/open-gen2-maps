@@ -42,6 +42,7 @@ public final class MinimapCompiler {
     public static final int[] PYRAMID_LEVELS = {2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14};
     private static final int HEADER_SIZE = 136;
     private static final int NODE_STRIDE = 30;
+    private static final int RESIDENT_MAX_DEPTH = 8;
     private static final int WORLD_SOUTH = -8_505_112;
     private static final int WORLD_WEST = -18_000_000;
     private static final int WORLD_NORTH = 8_505_112;
@@ -111,6 +112,7 @@ public final class MinimapCompiler {
         int[] itemIndices;
         final List<QuadNode> children = new ArrayList<>(4);
         int index;
+        int lazySubtreeCount = 0;
         long leafOffset = -1;
         long leafSpan = 0;
 
@@ -272,10 +274,27 @@ public final class MinimapCompiler {
             bfsNodes.add(root);
             for (int i = 0; i < bfsNodes.size(); i++) {
                 QuadNode cur = bfsNodes.get(i);
-                cur.index = i;
-                if (!cur.children.isEmpty()) {
+                if (cur.depth < RESIDENT_MAX_DEPTH && !cur.children.isEmpty()) {
                     bfsNodes.addAll(cur.children);
                 }
+            }
+            int residentNodes = bfsNodes.size();
+            for (int i = 0; i < residentNodes; i++) {
+                QuadNode branch = bfsNodes.get(i);
+                if (branch.depth == RESIDENT_MAX_DEPTH && !branch.children.isEmpty()) {
+                    int subStart = bfsNodes.size();
+                    bfsNodes.addAll(branch.children);
+                    for (int j = subStart; j < bfsNodes.size(); j++) {
+                        QuadNode desc = bfsNodes.get(j);
+                        if (!desc.children.isEmpty()) {
+                            bfsNodes.addAll(desc.children);
+                        }
+                    }
+                    branch.lazySubtreeCount = bfsNodes.size() - subStart;
+                }
+            }
+            for (int i = 0; i < bfsNodes.size(); i++) {
+                bfsNodes.get(i).index = i;
             }
 
             int totalNodes = bfsNodes.size();
@@ -296,7 +315,7 @@ public final class MinimapCompiler {
                 hdrBuf.putShort((short) 9);
                 hdrBuf.putShort((short) (level == 2 ? 3 : level));
                 hdrBuf.putInt(totalNodes);
-                hdrBuf.putInt(totalNodes);
+                hdrBuf.putInt(residentNodes);
                 writer.write(header);
 
                 // Initial node directory (30 bytes/node); leaf contentOffset + span patched after leaf streaming.
@@ -316,7 +335,7 @@ public final class MinimapCompiler {
                     nodeBuf.putInt(n.west);
                     nodeBuf.putInt(n.north);
                     nodeBuf.putInt(n.east);
-                    nodeBuf.putInt(0);
+                    nodeBuf.putInt(n.lazySubtreeCount);
                     writer.write(nodeScratch);
                 }
 
