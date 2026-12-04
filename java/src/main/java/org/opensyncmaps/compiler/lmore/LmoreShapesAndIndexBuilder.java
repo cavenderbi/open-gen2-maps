@@ -50,7 +50,7 @@ import org.opensyncmaps.kaitai.LmoreTables;
  */
 public final class LmoreShapesAndIndexBuilder {
     private static final int INITIAL_CELL_DEPTH = 14;
-    private static final int MAX_CELL_DEPTH = 21;
+    private static final int MAX_CELL_DEPTH = QuadtreeCode.MAX_QUADTREE_DEPTH;
     private static final int MAX_NODES_PER_CELL = 180;
     private static final int MAX_CH_LEVELS = 5;
     private static final int MAX_SHORTCUT_HOPS = 6;
@@ -3643,6 +3643,10 @@ public final class LmoreShapesAndIndexBuilder {
                 }
                 return;
             }
+            subdivideSliceIfNeeded(
+                    new QuadtreeCode((int) firstKey, (int) (firstKey >>> 32)),
+                    qKeys, order, nonbaseOwnedCounts, start, end, edgeCache, isBase, out);
+            return;
         }
 
         QuadtreeCode.DecodedCell decoded = code.decode();

@@ -468,4 +468,39 @@ class LmoreMemoryScaleTest {
         inf.end();
         return out.toByteArray();
     }
+
+    @Test
+    void subdividesDenseClusterPastDepth21(@TempDir Path tmp) throws Exception {
+        // 20x15 = 300 nodes spaced 1e-5 deg (~1 m) apart: exceeds 256 nodes in a single depth-21 (~19 m) cell.
+        int rows = 15;
+        int cols = 20;
+        List<OsmInputReader.OsmRoadSegment> segs = new ArrayList<>(rows * cols * 2);
+        long wayId = 1L;
+        for (int r = 0; r < rows; r++) {
+            for (int c = 0; c < cols; c++) {
+                long n0 = 10_000L + r * cols + c;
+                int lat0 = 51_50000 + r;
+                int lon0 = -12000 + c;
+                if (c + 1 < cols) {
+                    long nR = 10_000L + r * cols + (c + 1);
+                    segs.add(makeSeg(wayId++, n0, nR, lat0, lon0, lat0, lon0 + 1,
+                            1, "residential", "Dense St", "", 30, false, List.of()));
+                }
+                if (r + 1 < rows) {
+                    long nU = 10_000L + (r + 1) * cols + c;
+                    segs.add(makeSeg(wayId++, n0, nU, lat0, lon0, lat0 + 1, lon0,
+                            1, "residential", "Dense Ave", "", 30, false, List.of()));
+                }
+            }
+        }
+        Path dir = tmp.resolve("lmore_dense");
+        LmoreShapesAndIndexBuilder.BuiltLmoreDirectory res =
+                LmoreShapesAndIndexBuilder.buildToDirectory(dir, segs, List.of(), List.of(), RegionProfile.EU, false);
+        assertTrue(res.baseRecordCount() > 1, "Expected >256 dense nodes to split across multiple base shards");
+        LmoreSecondIndex secIdx = new LmoreSecondIndex(
+                new ByteBufferKaitaiStream(Files.readAllBytes(dir.resolve("second_index.binary"))));
+        secIdx._read();
+        assertTrue(secIdx.records().stream().anyMatch(r -> r.depth() > 21),
+                "Expected subdivision deeper than depth 21");
+    }
 }

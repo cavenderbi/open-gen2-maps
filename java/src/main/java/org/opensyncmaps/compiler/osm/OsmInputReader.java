@@ -971,7 +971,13 @@ public final class OsmInputReader {
         };
     }
 
+    private static final Set<String> NON_ROUTABLE_SERVICE_VALUES = Set.of(
+            "parking_aisle", "driveway", "drive-through", "emergency_access");
+
     private static boolean isRoutableHighway(String hw, Map<String, String> tags, RoutingSemantics.Policy policy) {
+        if ("service".equals(hw) && NON_ROUTABLE_SERVICE_VALUES.contains(tags.getOrDefault("service", ""))) {
+            return false;
+        }
         return RoutingSemantics.isDefaultMotorcarDrivableHighway(hw)
                 && !"yes".equals(tags.get("area"))
                 && RoutingSemantics.resolveAccess(tags, policy).decision() != RoutingSemantics.Decision.DENY;

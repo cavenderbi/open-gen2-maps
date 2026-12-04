@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.locationtech.jts.geom.prep.PreparedGeometry;
 
 class OsmIngestTest {
@@ -62,6 +63,64 @@ class OsmIngestTest {
             assertTrue(ds.maxLonE5 >= -7_900_000 && ds.minLonE5 <= -7_825_000,
                     "bounds lon [" + ds.minLonE5 + "," + ds.maxLonE5 + "]");
             assertFalse(ds.pois.isEmpty(), "expected clipped Wake POIs");
+        }
+    }
+
+    @Test
+    void filtersMicroMappedServiceWaysFromRoutingGraph(@TempDir Path tmp) throws Exception {
+        Path osm = tmp.resolve("service_filter.osm");
+        Files.writeString(osm, """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <osm version="0.6">
+                  <node id="1" lat="35.78000" lon="-78.78000"/>
+                  <node id="2" lat="35.78010" lon="-78.78000"/>
+                  <node id="3" lat="35.78020" lon="-78.78000"/>
+                  <node id="4" lat="35.78030" lon="-78.78000"/>
+                  <node id="5" lat="35.78040" lon="-78.78000"/>
+                  <node id="6" lat="35.78050" lon="-78.78000"/>
+                  <node id="7" lat="35.78060" lon="-78.78000"/>
+                  <way id="101">
+                    <nd ref="1"/><nd ref="2"/>
+                    <tag k="highway" v="service"/>
+                    <tag k="name" v="General Access"/>
+                  </way>
+                  <way id="102">
+                    <nd ref="2"/><nd ref="3"/>
+                    <tag k="highway" v="service"/>
+                    <tag k="service" v="alley"/>
+                  </way>
+                  <way id="103">
+                    <nd ref="3"/><nd ref="4"/>
+                    <tag k="highway" v="service"/>
+                    <tag k="service" v="parking_aisle"/>
+                  </way>
+                  <way id="104">
+                    <nd ref="4"/><nd ref="5"/>
+                    <tag k="highway" v="service"/>
+                    <tag k="service" v="driveway"/>
+                  </way>
+                  <way id="105">
+                    <nd ref="5"/><nd ref="6"/>
+                    <tag k="highway" v="service"/>
+                    <tag k="service" v="drive-through"/>
+                  </way>
+                  <way id="106">
+                    <nd ref="6"/><nd ref="7"/>
+                    <tag k="highway" v="service"/>
+                    <tag k="service" v="emergency_access"/>
+                  </way>
+                </osm>
+                """);
+        OsmInputReader reader = new OsmInputReader();
+        OsmInputReader.Options opts = new OsmInputReader.Options();
+        opts.collectMinimapFeatures = false;
+        opts.collectPois = false;
+        opts.collectAddressPoints = false;
+        try (InMemoryNodeStore store = new InMemoryNodeStore()) {
+            OsmInputReader.OsmDataset ds = reader.read(osm, store, opts);
+            assertEquals(2, ds.roadSegments.size());
+            assertTrue(ds.roadSegments.stream().anyMatch(s -> s.osmWayId() == 101L));
+            assertTrue(ds.roadSegments.stream().anyMatch(s -> s.osmWayId() == 102L));
         }
     }
 }
