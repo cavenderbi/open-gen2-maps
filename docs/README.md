@@ -8,7 +8,7 @@ Welcome to the `open-gen2-maps` technical documentation.
 - **Working on OSM tag conversion?** Read [OSM Tag Mapping](architecture/osm-mapping.md).
 - **Preparing or inspecting an SD card?** Read [SD Card Layout](architecture/sd-card-layout.md).
 - **Implementing or debugging binary codecs?** Consult the [Format Specifications](formats/lmore-graph.md) and [`schemas/README.md`](../schemas/README.md).
-- **Running emulator/hardware verification?** See [Testing with CERF and Unicorn](guides/testing-with-cerf-and-unicorn.md).
+- **Running emulator/hardware verification?** See [Testing with CERF and Unicorn](guides/testing-with-cerf-and-unicorn.md) and [SYNC 2 Requirements Checklist](requirements.md).
 
 ## Architecture
 
