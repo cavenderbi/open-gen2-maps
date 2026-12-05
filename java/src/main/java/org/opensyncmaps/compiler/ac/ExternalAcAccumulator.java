@@ -134,7 +134,8 @@ public final class ExternalAcAccumulator implements AutoCloseable {
         if (cleanStreet.isEmpty() || cleanStreet.length() > 120) {
             return;
         }
-        String c = cleanKeyPart(country);
+        String normCountry = OsmInputReader.normalizeCountryCode(country);
+        String c = cleanKeyPart(normCountry.isEmpty() ? country : normCountry);
         String s = cleanKeyPart(state);
         String ct = cleanKeyPart(city);
         String cleanZip = postcode == null ? "" : postcode;
@@ -169,26 +170,31 @@ public final class ExternalAcAccumulator implements AutoCloseable {
         if (ap == null || ap.street() == null || ap.street().isEmpty()) {
             return;
         }
-        String country = (ap.country() != null && !ap.country().isEmpty())
-                ? cleanKeyPart(ap.country())
-                : cleanKeyPart(defaultCountry);
-        String state = (ap.state() != null && !ap.state().isEmpty())
-                ? cleanKeyPart(ap.state())
-                : cleanKeyPart(defaultState);
-        String city = (ap.city() != null && !ap.city().isEmpty())
-                ? cleanKeyPart(ap.city())
-                : cleanKeyPart(defaultCity);
+        String rawCountry = (ap.country() != null && !ap.country().isEmpty()) ? ap.country() : defaultCountry;
+        String normCountry = OsmInputReader.normalizeCountryCode(rawCountry);
+        String countryUpper = cleanKeyPart(normCountry.isEmpty() ? rawCountry : normCountry).toUpperCase(Locale.ROOT);
+        String stateUpper = cleanKeyPart((ap.state() != null && !ap.state().isEmpty())
+                ? ap.state() : defaultState).toUpperCase(Locale.ROOT);
+        String cityUpper = cleanKeyPart((ap.city() != null && !ap.city().isEmpty())
+                ? ap.city() : defaultCity).toUpperCase(Locale.ROOT);
         String streetUpper = cleanKeyPart(ap.street().toUpperCase(Locale.ROOT));
         if (streetUpper.isEmpty()) {
             return;
         }
 
-        byte[] key = encodeAddrKey(country, state, city, streetUpper, addrSeq++);
+        byte[] key = encodeAddrKey(countryUpper, stateUpper, cityUpper, streetUpper, addrSeq++);
+        String cleanZip = ap.postcode() == null ? "" : ap.postcode().trim();
+        byte[] zipBytes = cleanZip.getBytes(StandardCharsets.UTF_8);
+        if (zipBytes.length > 0xffff) {
+            zipBytes = Arrays.copyOf(zipBytes, 0xffff);
+        }
         byte[] rawStreetUtf8 = ap.street().getBytes(StandardCharsets.UTF_8);
-        ByteBuffer val = ByteBuffer.allocate(12 + rawStreetUtf8.length).order(ByteOrder.LITTLE_ENDIAN);
+        ByteBuffer val = ByteBuffer.allocate(14 + zipBytes.length + rawStreetUtf8.length).order(ByteOrder.LITTLE_ENDIAN);
         val.putInt(ap.houseNumber());
         val.putInt(ap.lonE5());
         val.putInt(ap.latE5());
+        val.putShort((short) zipBytes.length);
+        val.put(zipBytes);
         val.put(rawStreetUtf8);
         batchPut(addrPointsCf, key, val.array());
     }
@@ -437,7 +443,9 @@ public final class ExternalAcAccumulator implements AutoCloseable {
                     upperLookup.putIfAbsent(e.getKey().toUpperCase(Locale.ROOT), e.getValue());
                 }
                 attachCityHouses(
-                        effCountry, effState, cityName, streetMap, upperLookup, totalHousePointsOut);
+                        effCountry, effState, cityName, streetMap, upperLookup,
+                        cityZips.computeIfAbsent(cityName, k -> new TreeSet<>()),
+                        totalHousePointsOut);
             }
 
             List<AcBinBuilder.StreetSpec> streetSpecs = new ArrayList<>(streetMap.size());
@@ -482,8 +490,12 @@ public final class ExternalAcAccumulator implements AutoCloseable {
             String city,
             Map<String, StreetAccum> exactMap,
             Map<String, StreetAccum> upperLookup,
+            Set<String> cityZipSet,
             int[] totalHousePointsOut) {
-        byte[] prefix = encodeCityPrefix(country, state, city);
+        byte[] prefix = encodeCityPrefix(
+                country.toUpperCase(Locale.ROOT),
+                state.toUpperCase(Locale.ROOT),
+                city.toUpperCase(Locale.ROOT));
         try (RocksIterator it = db.newIterator(addrPointsCf)) {
             it.seek(prefix);
             while (it.isValid()) {
@@ -496,6 +508,13 @@ public final class ExternalAcAccumulator implements AutoCloseable {
                 int houseNum = vb.getInt();
                 int lonE5 = vb.getInt();
                 int latE5 = vb.getInt();
+                int zipLen = Short.toUnsignedInt(vb.getShort());
+                String postcode = "";
+                if (zipLen > 0) {
+                    byte[] zb = new byte[zipLen];
+                    vb.get(zb);
+                    postcode = new String(zb, StandardCharsets.UTF_8);
+                }
                 byte[] rawBytes = new byte[vb.remaining()];
                 vb.get(rawBytes);
                 String rawStreet = new String(rawBytes, StandardCharsets.UTF_8);
@@ -506,6 +525,15 @@ public final class ExternalAcAccumulator implements AutoCloseable {
                 }
                 if (target != null) {
                     target.houses.add(new AcBinBuilder.HousePointSpec(houseNum, lonE5, latE5));
+                    if (!postcode.isEmpty()) {
+                        for (String tok : postcode.split(";")) {
+                            String z = tok.trim();
+                            if (!z.isEmpty()) {
+                                target.zips.add(z);
+                                cityZipSet.add(z);
+                            }
+                        }
+                    }
                     totalHousePointsOut[0]++;
                 }
                 it.next();
@@ -514,7 +542,11 @@ public final class ExternalAcAccumulator implements AutoCloseable {
     }
 
     private boolean hasAddressPointPrefix(String country, String state, String city, String streetUpper) {
-        byte[] prefix = encodeStreetPrefix(country, state, city, streetUpper);
+        byte[] prefix = encodeStreetPrefix(
+                country.toUpperCase(Locale.ROOT),
+                state.toUpperCase(Locale.ROOT),
+                city.toUpperCase(Locale.ROOT),
+                streetUpper);
         try (RocksIterator it = db.newIterator(addrPointsCf)) {
             it.seek(prefix);
             if (!it.isValid()) {

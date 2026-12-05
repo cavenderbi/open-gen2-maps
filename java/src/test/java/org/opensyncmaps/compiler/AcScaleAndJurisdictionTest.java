@@ -537,4 +537,88 @@ class AcScaleAndJurisdictionTest {
             }
         }
     }
+
+    @Test
+    void testAddressPointPostcodePropagationAndCountryCaseNormalization() throws Exception {
+        // Highway has no addr:postcode / addr:country (inherits USA / NC / Cary).
+        // Address points use ISO-2 addr:country="US", lowercase addr:city="cary", and addr:postcode="27513" / "27519; 27511".
+        String osmXml = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <osm version="0.6" generator="test">
+                  <node id="20" lat="35.7900" lon="-78.7800"/>
+                  <node id="21" lat="35.7920" lon="-78.7800"/>
+                  <way id="200">
+                    <nd ref="20"/><nd ref="21"/>
+                    <tag k="highway" v="residential"/>
+                    <tag k="name" v="Kildaire Farm Road"/>
+                    <tag k="addr:city" v="Cary"/>
+                  </way>
+
+                  <node id="30" lat="35.7905" lon="-78.7805">
+                    <tag k="addr:housenumber" v="120"/>
+                    <tag k="addr:street" v="Kildaire Farm Road"/>
+                    <tag k="addr:city" v="cary"/>
+                    <tag k="addr:state" v="nc"/>
+                    <tag k="addr:country" v="US"/>
+                    <tag k="addr:postcode" v="27513"/>
+                  </node>
+                  <node id="31" lat="35.7910" lon="-78.7805">
+                    <tag k="addr:housenumber" v="122"/>
+                    <tag k="addr:street" v="Kildaire Farm Road"/>
+                    <tag k="addr:city" v="Cary"/>
+                    <tag k="addr:country" v="US"/>
+                    <tag k="postal_code" v="27519; 27511"/>
+                  </node>
+                </osm>
+                """;
+        Path osmFile = tempDir.resolve("cary_postcode.osm");
+        Files.writeString(osmFile, osmXml);
+
+        for (boolean streaming : new boolean[]{false, true}) {
+            Path cardOut = tempDir.resolve(streaming ? "card_zip_stream" : "card_zip_mem");
+            CardCompilerPipeline.CompileConfig cfg = new CardCompilerPipeline.CompileConfig();
+            cfg.osmInput = osmFile;
+            cfg.outputCardRoot = cardOut;
+            cfg.defaultCountry = "USA";
+            cfg.defaultState = "NC";
+            cfg.defaultCity = "Cary";
+            cfg.streaming = streaming;
+            cfg.useRocksDb = streaming;
+
+            CardCompilerPipeline.CompileSummary summary = CardCompilerPipeline.compile(cfg);
+            assertEquals(1, summary.acStreets(), "streaming=" + streaming);
+            assertEquals(2, summary.housePoints(), "streaming=" + streaming);
+
+            Path acBinPath = cardOut.resolve("Data/ac/ac.bin");
+            try (FileChannelKaitaiStream stream = FileChannelKaitaiStream.openReadOnly(acBinPath)) {
+                AcBin ac = new AcBin(stream);
+                ac._read();
+                assertEquals(4, ac.header().namesPerRecord(), "Expected Group 13 house-point mode, streaming=" + streaming);
+                AcBin.SectionData regional = ac.sectionTable().get(1).body();
+                int g7Start = regional.groups().get(7).startPage().intValue();
+                AcBin.PageEnvelope p7Env = regional.pageIndex().get(g7Start).page();
+                AcBin.RegionalPostalPage p7 = new AcBin.RegionalPostalPage(
+                        new io.kaitai.struct.ByteBufferKaitaiStream(p7Env.payload()));
+                p7._read();
+                assertEquals(3, p7.recordCount(),
+                        "Expected 3 postal codes (27511, 27513, 27519) propagated from address points, streaming=" + streaming);
+                int g18Start = regional.groups().get(18).startPage().intValue();
+                AcBin.AdminDirectoryPage g18Page = new AcBin.AdminDirectoryPage(
+                        new io.kaitai.struct.ByteBufferKaitaiStream(regional.pageIndex().get(g18Start).page().payload()));
+                g18Page._read();
+                assertEquals(1, g18Page.rows().size());
+                assertEquals(4, g18Page.rows().get(0).kind());
+                assertEquals(0, g18Page.rows().get(0).language(),
+                        "Postal trie directory row must use language=0 (language-neutral)");
+                int g13Start = regional.groups().get(13).startPage().intValue();
+                AcBin.RegionalHousePointPage g13Page = new AcBin.RegionalHousePointPage(
+                        new io.kaitai.struct.ByteBufferKaitaiStream(regional.pageIndex().get(g13Start).page().payload()));
+                g13Page._read();
+                assertEquals(2, g13Page.slots().get(0).record().entries().size(),
+                        "Expected 2 house points in Group 13, streaming=" + streaming);
+                assertEquals(120, g13Page.slots().get(0).record().entries().get(0).houseNum());
+                assertEquals(122, g13Page.slots().get(0).record().entries().get(1).houseNum());
+            }
+        }
+    }
 }

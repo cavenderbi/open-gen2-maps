@@ -1659,7 +1659,7 @@ public final class AcBinBuilder {
             for (int i = 0; i < postalCodes.size(); i++) {
                 allPostalTrie.put(postalCodes.get(i).toUpperCase(Locale.ROOT), i << 1);
             }
-            appendDirAndTrie(g18Rows, -1, 4, languageId,
+            appendDirAndTrie(g18Rows, -1, 4, 0,
                     AcTrieBuilder.compilePages(AcTrieBuilder.fromPlainNames(allPostalTrie, null), 1, config.maxTriePageBytes()),
                     groups.get(23));
         }

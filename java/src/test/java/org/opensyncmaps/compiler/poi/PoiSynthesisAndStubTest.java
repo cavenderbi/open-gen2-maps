@@ -207,6 +207,45 @@ class PoiSynthesisAndStubTest {
         }
     }
 
+    @Test
+    void normalizesInstateCountryAndStateAndEmitsCategoryPiForAllLocales(@TempDir Path tmp) throws Exception {
+        Path tmdb = tmp.resolve("tmdb_norm");
+        List<OsmInputReader.OsmPoiNode> pois = List.of(
+                new OsmInputReader.OsmPoiNode(201L, 35_780_000, -78_640_000,
+                        "Alpha Cafe", Map.of("amenity", "cafe", "addr:country", "US", "addr:state", "nc")),
+                new OsmInputReader.OsmPoiNode(202L, 35_785_000, -78_635_000,
+                        "Beta Fuel", Map.of("amenity", "fuel", "addr:country", "USA", "addr:state", "NC"))
+        );
+
+        OsmPoiSynthesizer.SynthesisSummary sum = OsmPoiSynthesizer.synthesize(
+                tmdb, pois, "USA", "NC", 35_700_000, -78_800_000, 35_900_000, -78_500_000);
+        assertEquals(2, sum.poiCount());
+
+        byte[] instateStream = readPagedLogicalStream(tmdb.resolve("poi_in_state_speller_nauc.index"));
+        PoiSpellerIndex.InstateDirectoryHeader inHdr =
+                new PoiSpellerIndex.InstateDirectoryHeader(new ByteBufferKaitaiStream(instateStream));
+        inHdr._read();
+        inHdr._fetchInstances();
+        assertEquals(1, inHdr.countryCount());
+        assertEquals("USA", inHdr.countries().get(0).tag());
+        assertEquals(1, inHdr.states().size());
+        assertEquals("NC", inHdr.states().get(0).stateCode());
+
+        try (FileChannelKaitaiStream ks = FileChannelKaitaiStream.openReadOnly(tmdb.resolve("poi_data_nauc.tmdb"))) {
+            PoiMasterRecord pf = new PoiMasterRecord(ks);
+            pf._read();
+            pf._fetchInstances();
+            assertEquals(1, pf.primarySection().featureVectors().instateCatDict().rowCount());
+            assertEquals(List.of("USA:NC"), pf.primarySection().featureVectors().instateCatDict().textPool().names());
+        }
+
+        // Category 15 (cafe) and 32 (fuel) PI files must exist in every locale directory, not only LLT.
+        for (String lang : MinimalTmdbStubWriter.LOCALE_DIRS) {
+            assertTrue(Files.exists(tmdb.resolve(lang).resolve("15.tmdb")), "Missing 15.tmdb in " + lang);
+            assertTrue(Files.exists(tmdb.resolve(lang).resolve("32.tmdb")), "Missing 32.tmdb in " + lang);
+        }
+    }
+
     private static byte[] slice(byte[] src, int off, int len) {
         byte[] out = new byte[len];
         System.arraycopy(src, off, out, 0, len);

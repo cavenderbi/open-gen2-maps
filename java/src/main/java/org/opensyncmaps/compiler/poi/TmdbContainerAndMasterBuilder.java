@@ -19,12 +19,14 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import org.opensyncmaps.compiler.card.RegionProfile;
 import org.opensyncmaps.compiler.io.MsbBitWriter;
+import org.opensyncmaps.compiler.osm.OsmInputReader;
 
 /**
  * Compiler for {@code tmdb_container.ksy} ({@code PI} locale spatial containers) and
@@ -956,15 +958,36 @@ public final class TmdbContainerAndMasterBuilder {
         return out.toByteArray();
     }
 
-    private static String normalizeScope(String fallbackCountry, String fallbackState, String rawStateCode) {
+    static String normalizeScope(String fallbackCountry, String fallbackState, String rawStateCode) {
+        return normalizeScope(fallbackCountry, fallbackState, null, rawStateCode);
+    }
+
+    static String normalizeScope(
+            String fallbackCountry, String fallbackState, String rawCountryCode, String rawStateCode) {
+        String normCountry = normalizeCountryPart(fallbackCountry, "USA");
+        String normState = (fallbackState == null || fallbackState.isBlank())
+                ? "NA"
+                : fallbackState.trim().toUpperCase(Locale.ROOT);
+        if (rawCountryCode != null && !rawCountryCode.isBlank()) {
+            normCountry = normalizeCountryPart(rawCountryCode, normCountry);
+        }
         if (rawStateCode == null || rawStateCode.isBlank()) {
-            return fallbackCountry + ":" + fallbackState;
+            return normCountry + ":" + normState;
         }
         String trimmed = rawStateCode.trim();
-        if (trimmed.contains(":")) {
-            return trimmed;
+        int colon = trimmed.indexOf(':');
+        if (colon >= 0) {
+            String cPart = normalizeCountryPart(trimmed.substring(0, colon), normCountry);
+            String sPart = trimmed.substring(colon + 1).trim().toUpperCase(Locale.ROOT);
+            if (sPart.isEmpty()) sPart = normState;
+            return cPart + ":" + sPart;
         }
-        return fallbackCountry + ":" + trimmed;
+        return normCountry + ":" + trimmed.toUpperCase(Locale.ROOT);
+    }
+
+    private static String normalizeCountryPart(String raw, String fallback) {
+        String norm = OsmInputReader.normalizeCountryCode(raw);
+        return norm.isEmpty() ? fallback : norm;
     }
 
     private static String normalizeOptional(String s) {

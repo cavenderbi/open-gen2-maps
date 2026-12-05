@@ -1787,8 +1787,8 @@ public final class LmoreShapesAndIndexBuilder {
                 long l0Fwd = 0L;
                 long l0BackDelta = 0L;
                 if (localOrd < baseCutoff) {
-                    l0Fwd = Math.max(1L, (maxOutM + 99) / 100L);
-                    long l0Bwd = Math.max(1L, (maxInM + 99) / 100L);
+                    l0Fwd = Math.max(5_000L, (maxOutM + 99) / 100L);
+                    long l0Bwd = Math.max(5_000L, (maxInM + 99) / 100L);
                     l0BackDelta = l0Bwd - l0Fwd;
                 }
 
@@ -3078,16 +3078,16 @@ public final class LmoreShapesAndIndexBuilder {
                         }
                     }
 
-                    long l0Fwd = Math.max(1L, (Math.max(maxBaseOutM, maxOutByLevel[0]) + 99) / 100L);
-                    long l0Bwd = Math.max(1L, (Math.max(maxBaseInM, maxInByLevel[0]) + 99) / 100L);
+                    long l0Fwd = Math.max(5_000L, (Math.max(maxBaseOutM, maxOutByLevel[0]) + 99) / 100L);
+                    long l0Bwd = Math.max(5_000L, (Math.max(maxBaseInM, maxInByLevel[0]) + 99) / 100L);
                     long l0BackDelta = l0Bwd - l0Fwd;
                     int pairCount = (localOrd < cutoffFlag) ? f : Math.max(1, f - 1);
                     long[][] levelPairs = new long[pairCount][2];
                     long prevFwd = l0Fwd;
                     long prevBwd = l0Bwd;
                     for (int lvl = 1; lvl <= pairCount; lvl++) {
-                        long lvlFwd = Math.max(prevFwd + 1L, (maxOutByLevel[Math.min(lvl, f)] + 99) / 100L);
-                        long lvlBwd = Math.max(prevBwd + 1L, (maxInByLevel[Math.min(lvl, f)] + 99) / 100L);
+                        long lvlFwd = Math.max(prevFwd + 500L, (maxOutByLevel[Math.min(lvl, f)] + 99) / 100L);
+                        long lvlBwd = Math.max(prevBwd + 500L, (maxInByLevel[Math.min(lvl, f)] + 99) / 100L);
                         levelPairs[lvl - 1][0] = lvlFwd - prevFwd;
                         levelPairs[lvl - 1][1] = lvlBwd - prevBwd;
                         prevFwd = lvlFwd;

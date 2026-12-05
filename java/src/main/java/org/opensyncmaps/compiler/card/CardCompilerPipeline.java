@@ -373,7 +373,9 @@ public final class CardCompilerPipeline {
             if (streetName.isEmpty() || streetName.length() > 120) {
                 continue;
             }
-            String country = !seg.country().isEmpty() ? seg.country() : cfg.defaultCountry;
+            String rawCountry = !seg.country().isEmpty() ? seg.country() : cfg.defaultCountry;
+            String country = OsmInputReader.normalizeCountryCode(rawCountry);
+            if (country.isEmpty()) country = rawCountry;
             String state = !seg.state().isEmpty() ? seg.state() : cfg.defaultState;
             String city = !seg.city().isEmpty() ? seg.city() : cfg.defaultCity;
 
@@ -401,8 +403,7 @@ public final class CardCompilerPipeline {
             cs[2] += 1;
         }
 
-        // Attach OSM address points matched by (country, state, city, street)
-        Map<String, List<AcBinBuilder.HousePointSpec>> unmatchedStreetHouses = new LinkedHashMap<>();
+        // Attach OSM address points matched case-insensitively by (country, state, city, street)
         int totalHousePoints = 0;
         for (OsmInputReader.OsmAddressPoint ap : dataset.addressPoints) {
             String city = !ap.city().isEmpty() ? ap.city() : dataset.lookupCity(ap.latE5(), ap.lonE5());
@@ -410,38 +411,28 @@ public final class CardCompilerPipeline {
                 city = cfg.defaultCity;
             }
             String state = !ap.state().isEmpty() ? ap.state() : cfg.defaultState;
-            String country = !ap.country().isEmpty() ? ap.country() : cfg.defaultCountry;
-            AcBinBuilder.HousePointSpec spec = new AcBinBuilder.HousePointSpec(
-                    ap.houseNumber(), ap.lonE5(), ap.latE5());
-            Map<String, StreetAccum> cityStreets = hierarchy
-                    .getOrDefault(country, Map.of())
-                    .getOrDefault(state, Map.of())
-                    .get(city);
-            StreetAccum target = cityStreets != null ? findStreetIgnoreCase(cityStreets, ap.street()) : null;
+            String rawCountry = !ap.country().isEmpty() ? ap.country() : cfg.defaultCountry;
+            String country = OsmInputReader.normalizeCountryCode(rawCountry);
+            if (country.isEmpty()) country = rawCountry;
+
+            var countryEntry = findEntryIgnoreCase(hierarchy, country);
+            var stateEntry = countryEntry != null ? findEntryIgnoreCase(countryEntry.getValue(), state) : null;
+            var cityEntry = stateEntry != null ? findEntryIgnoreCase(stateEntry.getValue(), city) : null;
+            StreetAccum target = cityEntry != null ? findIgnoreCase(cityEntry.getValue(), ap.street()) : null;
             if (target != null) {
-                target.houses().add(spec);
-                totalHousePoints++;
-            } else {
-                String k = country + "\0" + state + "\0" + city + "\0" + ap.street().toUpperCase(Locale.ROOT);
-                unmatchedStreetHouses.computeIfAbsent(k, x -> new ArrayList<>()).add(spec);
-            }
-        }
-        // Retry matching case-insensitively across default state/city if addr:city was omitted
-        if (!unmatchedStreetHouses.isEmpty()) {
-            for (var cEnt : hierarchy.entrySet()) {
-                for (var sEnt : cEnt.getValue().entrySet()) {
-                    for (var cityEnt : sEnt.getValue().entrySet()) {
-                        String prefix = cEnt.getKey() + "\0" + sEnt.getKey() + "\0" + cityEnt.getKey() + "\0";
-                        for (var stEnt : cityEnt.getValue().entrySet()) {
-                            List<AcBinBuilder.HousePointSpec> extra =
-                                    unmatchedStreetHouses.get(prefix + stEnt.getKey().toUpperCase(Locale.ROOT));
-                            if (extra != null) {
-                                stEnt.getValue().houses().addAll(extra);
-                                totalHousePoints += extra.size();
-                            }
+                target.houses().add(new AcBinBuilder.HousePointSpec(
+                        ap.houseNumber(), ap.lonE5(), ap.latE5()));
+                if (ap.postcode() != null && !ap.postcode().isEmpty()) {
+                    String cityKey = countryEntry.getKey() + "\0" + stateEntry.getKey() + "\0" + cityEntry.getKey();
+                    for (String tok : ap.postcode().split(";")) {
+                        String z = tok.trim();
+                        if (!z.isEmpty()) {
+                            target.zips().add(z);
+                            stateZips.computeIfAbsent(cityKey, k -> new TreeSet<>()).add(z);
                         }
                     }
                 }
+                totalHousePoints++;
             }
         }
 
@@ -529,13 +520,18 @@ public final class CardCompilerPipeline {
         return new AcCompileResult(acBytesWritten, totalStreets, totalHousePoints, totalIntersections);
     }
 
-    private static <T> T findStreetIgnoreCase(Map<String, T> map, String target) {
+    private static <T> T findIgnoreCase(Map<String, T> map, String target) {
+        Map.Entry<String, T> entry = findEntryIgnoreCase(map, target);
+        return entry != null ? entry.getValue() : null;
+    }
+
+    private static <T> Map.Entry<String, T> findEntryIgnoreCase(Map<String, T> map, String target) {
         T exact = map.get(target);
-        if (exact != null) return exact;
+        if (exact != null) return Map.entry(target, exact);
         String up = target.toUpperCase(Locale.ROOT);
         for (Map.Entry<String, T> e : map.entrySet()) {
             if (e.getKey().toUpperCase(Locale.ROOT).equals(up)) {
-                return e.getValue();
+                return e;
             }
         }
         return null;

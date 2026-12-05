@@ -785,9 +785,9 @@ public final class OsmInputReader {
         if (state.isEmpty()) state = opts.defaultState;
         String county = firstNonEmpty(tags, "addr:county", "is_in:county");
         if (county.isEmpty()) county = opts.defaultCounty;
-        String country = firstNonEmpty(tags, "addr:country", "is_in:country_code");
-        if (country.isEmpty()) country = opts.defaultCountry;
-        String postcode = tags.getOrDefault("addr:postcode", "");
+        String country = normalizeCountryCode(firstNonEmpty(tags, "addr:country", "is_in:country_code"));
+        if (country.isEmpty()) country = normalizeCountryCode(opts.defaultCountry);
+        String postcode = normalizePostcodeList(firstNonEmpty(tags, "addr:postcode", "postal_code"), country);
         String houseNum = tags.getOrDefault("addr:housenumber", "");
         List<String> houseNums = houseNum.isEmpty() ? List.of() : List.of(houseNum);
 
@@ -878,11 +878,82 @@ public final class OsmInputReader {
         String city = firstNonEmpty(tags, "addr:city", "is_in:city");
         String state = firstNonEmpty(tags, "addr:state", "is_in:state");
         if (state.isEmpty()) state = opts.defaultState;
-        String postcode = tags.getOrDefault("addr:postcode", "");
-        String country = firstNonEmpty(tags, "addr:country", "is_in:country_code");
-        if (country.isEmpty()) country = opts.defaultCountry;
+        String country = normalizeCountryCode(firstNonEmpty(tags, "addr:country", "is_in:country_code"));
+        if (country.isEmpty()) country = normalizeCountryCode(opts.defaultCountry);
+        String postcode = normalizePostcodeList(firstNonEmpty(tags, "addr:postcode", "postal_code"), country);
         dataset.addressPoints.add(new OsmAddressPoint(
                 osmId, latE5, lonE5, num, street.trim(), city.trim(), state.trim(), postcode.trim(), country.trim()));
+    }
+
+    /** Normalizes a semicolon-delimited postcode tag for the target country (e.g. 5-digit US ZIPs). */
+    public static String normalizePostcodeList(String raw, String normalizedCountry) {
+        if (raw == null || raw.isBlank()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (String tok : raw.split(";")) {
+            String norm = normalizePostcode(tok, normalizedCountry);
+            if (!norm.isEmpty()) {
+                if (sb.length() > 0) sb.append(';');
+                sb.append(norm);
+            }
+        }
+        return sb.toString();
+    }
+
+    /** Normalizes a single postcode token; for USA, extracts valid 5-digit ZIPs (including ZIP+4). */
+    public static String normalizePostcode(String raw, String normalizedCountry) {
+        if (raw == null) return "";
+        String s = raw.trim().toUpperCase(Locale.ROOT);
+        if (s.isEmpty()) return "";
+        if ("USA".equals(normalizedCountry)) {
+            if (s.length() >= 5 && isFiveDigits(s)) {
+                if (s.length() == 5) return s;
+                if (s.charAt(5) == '-' && s.length() == 10 && isFourDigits(s, 6)) {
+                    return s.substring(0, 5);
+                }
+            }
+            return "";
+        }
+        if (s.length() < 2 || s.length() > 16) return "";
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || c == ' ' || c == '-')) {
+                return "";
+            }
+        }
+        return s;
+    }
+
+    private static boolean isFiveDigits(String s) {
+        for (int i = 0; i < 5; i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') return false;
+        }
+        return true;
+    }
+
+    private static boolean isFourDigits(String s, int offset) {
+        for (int i = 0; i < 4; i++) {
+            char c = s.charAt(offset + i);
+            if (c < '0' || c > '9') return false;
+        }
+        return true;
+    }
+
+    /** Normalizes common ISO 3166-1 alpha-2 country codes to alpha-3 (matching SYNC 2 defaults). */
+    public static String normalizeCountryCode(String raw) {
+        if (raw == null || raw.isBlank()) return "";
+        String upper = raw.trim().toUpperCase(Locale.ROOT);
+        return switch (upper) {
+            case "US" -> "USA";
+            case "CA" -> "CAN";
+            case "MX" -> "MEX";
+            case "GB", "UK" -> "GBR";
+            case "DE" -> "DEU";
+            case "FR" -> "FRA";
+            case "AU" -> "AUS";
+            case "NZ" -> "NZL";
+            default -> upper;
+        };
     }
 
     /** Parses a numeric house number prefix fitting in {@code uint16} (1..65535), or -1 if invalid. */

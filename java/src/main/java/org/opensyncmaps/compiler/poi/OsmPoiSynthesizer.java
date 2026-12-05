@@ -126,10 +126,9 @@ public final class OsmPoiSynthesizer {
             }
 
             String poiCountry = firstNonEmpty(tags, "addr:country", "is_in:country_code");
-            if (poiCountry.isEmpty()) poiCountry = fallbackCountry;
             String poiState = firstNonEmpty(tags, "addr:state", "is_in:state_code", "is_in:state");
-            if (poiState.isEmpty()) poiState = fallbackState;
-            String rawScope = poiState.contains(":") ? poiState : (poiCountry + ":" + poiState);
+            String rawScope = TmdbContainerAndMasterBuilder.normalizeScope(
+                    fallbackCountry, fallbackState, poiCountry, poiState);
             String scope = stringPool.computeIfAbsent(rawScope, k -> k);
 
             String poiCity = firstNonEmpty(tags, "addr:city", "is_in:city");
@@ -298,13 +297,11 @@ public final class OsmPoiSynthesizer {
             Files.createDirectories(ldir);
             Files.write(ldir.resolve("0.tmdb"), TmdbContainerAndMasterBuilder.buildLocalePiTmdb(
                     lang, 0, sM, wM, nM, eM, nearbyRootOffset, nearbyRootLength));
-            if ("LLT".equals(lang)) {
-                for (Map.Entry<Integer, PoiSpellerIndexBuilder.NearbySpan> ce : nearbyCategorySpans.entrySet()) {
-                    int catId = ce.getKey();
-                    PoiSpellerIndexBuilder.NearbySpan span = ce.getValue();
-                    Files.write(ldir.resolve(catId + ".tmdb"), TmdbContainerAndMasterBuilder.buildLocalePiTmdb(
-                            lang, catId, sM, wM, nM, eM, span.offset(), span.length()));
-                }
+            for (Map.Entry<Integer, PoiSpellerIndexBuilder.NearbySpan> ce : nearbyCategorySpans.entrySet()) {
+                int catId = ce.getKey();
+                PoiSpellerIndexBuilder.NearbySpan span = ce.getValue();
+                Files.write(ldir.resolve(catId + ".tmdb"), TmdbContainerAndMasterBuilder.buildLocalePiTmdb(
+                        lang, catId, sM, wM, nM, eM, span.offset(), span.length()));
             }
         }
 

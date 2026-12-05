@@ -150,14 +150,14 @@ class HierarchyContractionAndRangesTest {
                 assertNotNull(budget, "Non-base node must carry distance_budget");
                 long fwd = budget.level0Forward().value();
                 long bwd = budget.level0Backward();
-                assertTrue(fwd >= 1);
-                assertTrue(bwd >= 1);
+                assertTrue(fwd >= 5_000);
+                assertTrue(bwd >= 5_000);
                 if (nodeOrd < shard.cutoffFlag()) {
                     assertEquals(fam, budget.levelDeltas().size(), "Nodes below cutoff carry per-level budget pairs");
                 }
                 for (LmoreDataShard.BudgetLevelPair pair : budget.levelDeltas()) {
-                    assertTrue(pair.forwardDelta().value() >= 0);
-                    assertTrue(pair.backwardDelta().value() >= 0);
+                    assertTrue(pair.forwardDelta().value() >= 500);
+                    assertTrue(pair.backwardDelta().value() >= 500);
                     fwd += pair.forwardDelta().value();
                     bwd += pair.backwardDelta().value();
                 }
