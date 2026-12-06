@@ -3652,42 +3652,6 @@ public final class LmoreShapesAndIndexBuilder {
         QuadtreeCode.DecodedCell decoded = code.decode();
         int minLat = decoded.minLatE5();
         int minLon = decoded.minLonE5();
-        int maxNonbaseCnt = 0;
-        for (int i = start; i < end; i++) {
-            int ni = order[i];
-            if (nodes.latE5[ni] < minLat) minLat = nodes.latE5[ni];
-            if (nodes.lonE5[ni] < minLon) minLon = nodes.lonE5[ni];
-            if (isBase) {
-                int hStart = edgeCache.nodeOwnedHead[ni];
-                int hEnd = edgeCache.nodeOwnedHead[ni + 1];
-                for (int p = hStart; p < hEnd; p++) {
-                    int ei = edgeCache.nodeOwnedEdges[p];
-                    int sLat = edgeCache.startLatE5(ei);
-                    int sLon = edgeCache.startLonE5(ei);
-                    int eLat = edgeCache.endLatE5(ei);
-                    int eLon = edgeCache.endLonE5(ei);
-                    if (sLat < minLat) minLat = sLat;
-                    if (sLon < minLon) minLon = sLon;
-                    if (eLat < minLat) minLat = eLat;
-                    if (eLon < minLon) minLon = eLon;
-                }
-            } else if (nonbaseOwnedCounts[i] > maxNonbaseCnt) {
-                maxNonbaseCnt = nonbaseOwnedCounts[i];
-            }
-        }
-        if (!isBase && maxNonbaseCnt > 0) {
-            int limit = Math.min(maxNonbaseCnt, edgeCache.segCount);
-            for (int ei = 0; ei < limit; ei++) {
-                int sLat = edgeCache.startLatE5(ei);
-                int sLon = edgeCache.startLonE5(ei);
-                int eLat = edgeCache.endLatE5(ei);
-                int eLon = edgeCache.endLonE5(ei);
-                if (sLat < minLat) minLat = sLat;
-                if (sLon < minLon) minLon = sLon;
-                if (eLat < minLat) minLat = eLat;
-                if (eLon < minLon) minLon = eLon;
-            }
-        }
         out.add(new CellBucket(code, minLat, minLon, Arrays.copyOfRange(order, start, end)));
     }
 
