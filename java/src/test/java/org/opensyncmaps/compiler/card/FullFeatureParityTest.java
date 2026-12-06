@@ -115,9 +115,9 @@ class FullFeatureParityTest {
         assertFalse(s1.groups().get(13).isEmpty());
         assertFalse(s1.groups().get(16).isEmpty());
 
-        // 4. Inspect POI category via PoiInspector CLI (amenity=cafe maps to category 15 Cafes)
+        // 4. Inspect POI category via PoiInspector CLI (amenity=cafe maps to category 48 Cafe)
         assertEquals(0, OpenSyncMapsCli.run(new String[]{
-                "inspect-poi", "--tmdb", naCard.resolve("Data/tmdb").toString(), "--state", "NC", "--category", "15"
+                "inspect-poi", "--tmdb", naCard.resolve("Data/tmdb").toString(), "--state", "NC", "--category", "48"
         }));
 
         // 5. Donor merge CLI

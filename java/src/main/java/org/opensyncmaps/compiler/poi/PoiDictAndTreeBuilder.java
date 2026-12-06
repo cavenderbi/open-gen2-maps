@@ -101,20 +101,72 @@ public final class PoiDictAndTreeBuilder {
         return buildCategoryTree(categories, RegionProfile.NAUC);
     }
 
-    private record ParentGroup(int id, int radiusMiles, String label, int minLeafId, int maxLeafId) {}
+    private record ParentGroup(int id, int radiusMiles, String label) {}
 
     private static final List<ParentGroup> OSM_PARENT_GROUPS = List.of(
-            new ParentGroup(1001, 25, "Amenities & Food", 1, 72),
-            new ParentGroup(1002, 25, "Shops & Services", 73, 143),
-            new ParentGroup(1003, 50, "Tourism & Lodging", 144, 163),
-            new ParentGroup(1004, 25, "Leisure & Sports", 164, 179),
-            new ParentGroup(1005, 25, "Historic Sites", 180, 194),
-            new ParentGroup(1006, 25, "Landmarks & Infrastructure", 195, 224),
-            new ParentGroup(1007, 25, "Natural Features", 225, 229),
-            new ParentGroup(1008, 25, "Offices & Embassies", 230, 231),
-            new ParentGroup(1009, 25, "Transit & Highway", 232, 235),
-            new ParentGroup(1010, 10, "Barriers & Access", 236, 247)
+            new ParentGroup(1001, 25, "All restaurants"),
+            new ParentGroup(1002, 25, "Automotive"),
+            new ParentGroup(1003, 25, "Filling station"),
+            new ParentGroup(1005, 10, "Parking"),
+            new ParentGroup(1006, 50, "Travel & transportation"),
+            new ParentGroup(1007, 25, "Public transport"),
+            new ParentGroup(1008, 25, "Shopping"),
+            new ParentGroup(1009, 25, "Home & garden"),
+            new ParentGroup(1010, 25, "Financial"),
+            new ParentGroup(1011, 25, "Entertainment & arts"),
+            new ParentGroup(1012, 25, "Emergency"),
+            new ParentGroup(1013, 25, "Recreation & sports"),
+            new ParentGroup(1015, 25, "Community"),
+            new ParentGroup(1017, 25, "Government"),
+            new ParentGroup(1018, 25, "Health & medicine"),
+            new ParentGroup(1019, 25, "Domestic services"),
+            new ParentGroup(1020, 25, "Historic & Landmarks"),
+            new ParentGroup(1021, 15, "Natural & Barriers")
     );
+
+    /** Returns the SYNC 2 parent group ID (1001..1021) for a leaf category ID (1..247). */
+    public static int parentGroupForCategoryId(int id) {
+        return switch (id) {
+            // 1001: All restaurants / Food & drink
+            case 1, 5, 6, 7, 11, 14, 17, 34, 36, 37, 42, 48, 53, 64, 76, 79, 92, 95, 159 -> 1001;
+            // 1002: Automotive
+            case 10, 55, 57, 59, 69, 73, 75, 80, 85, 86, 140 -> 1002;
+            // 1003: Filling station
+            case 60, 195 -> 1003;
+            // 1005: Parking
+            case 9, 39, 43, 44, 45, 46, 71 -> 1005;
+            // 1006: Travel & transportation
+            case 12, 19, 33, 77, 78, 81, 84, 88, 89, 90, 122, 144, 145, 146, 151, 154, 157, 160, 161, 162, 163, 164, 167, 172, 197 -> 1006;
+            // 1007: Public transport
+            case 16, 56, 58, 82 -> 1007;
+            // 1008: Shopping
+            case 21, 23, 29, 40, 47, 49, 50, 51, 68, 83, 87, 91, 93, 96, 97, 98, 100, 103, 105, 107, 108, 111, 113, 120, 132, 133, 135, 136, 137, 138, 141, 142, 149, 150, 171, 196 -> 1008;
+            // 1009: Home & garden
+            case 28, 101, 102, 104, 106, 109, 110, 112 -> 1009;
+            // 1010: Financial
+            case 13, 116, 117 -> 1010;
+            // 1011: Entertainment & arts
+            case 3, 118, 119, 121, 123, 124, 125 -> 1011;
+            // 1012: Emergency
+            case 25, 30, 127, 128 -> 1012;
+            // 1013: Recreation & sports
+            case 35, 74, 126, 129, 130, 131, 134, 166, 168, 169, 170, 174, 175, 176, 177, 178, 179 -> 1013;
+            // 1015: Community
+            case 8, 15, 18, 20, 24, 26, 27, 31, 32, 54, 61, 62, 63, 67, 72, 143, 147, 148 -> 1015;
+            // 1017: Government
+            case 4, 52, 152, 153, 155, 173, 230 -> 1017;
+            // 1018: Health & medicine
+            case 22, 38, 66, 70, 99, 115, 156, 158 -> 1018;
+            // 1019: Domestic services
+            case 2, 41, 65, 94, 114, 139, 165 -> 1019;
+            // 1020: Historic & Landmarks
+            case 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194,
+                    198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212,
+                    213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 231, 232 -> 1020;
+            // 1021: Natural & Barriers
+            default -> 1021;
+        };
+    }
 
     /**
      * Builds {@code category_tree_wolverine_*.map} compliant with {@code poi_category_tree.ksy}.
@@ -131,7 +183,7 @@ public final class PoiDictAndTreeBuilder {
                 List<Integer> ch = new ArrayList<>();
                 for (int idx = 0; idx < leaves.size(); idx++) {
                     int lid = leaves.get(idx).id();
-                    if (lid >= pg.minLeafId() && lid <= pg.maxLeafId()) {
+                    if (parentGroupForCategoryId(lid) == pg.id()) {
                         ch.add(idx);
                     }
                 }
@@ -299,7 +351,7 @@ public final class PoiDictAndTreeBuilder {
                         <Feature description="" name="near by smart speller"><param name="spatial index file" value="./"/><param name="index file" value="%s"/></Feature>
                         <Feature description="" name="in state smart speller"><param name="index file" value="%s"/></Feature>
                         <Feature description="" name="phone number smart speller"><param name="index file" value="%s"/></Feature>
-                        <Feature description="" name="dynamic poi"><param name="fuel station id" value="32"/><param name="ski id" value="171"/><param name="charge station id" value="18"/><param name="movie theater id" value="19"/></Feature>
+                        <Feature description="" name="dynamic poi"><param name="fuel station id" value="60"/><param name="ski id" value="140"/><param name="charge station id" value="195"/><param name="movie theater id" value="121"/></Feature>
                         <Feature description="" name="ford dealership brand id"><param name="id" value="294"/></Feature>
                         <Feature description="" name="packed file"><param name="file list" value="%s,%s,%s"/></Feature>
                     </FeatureSet>

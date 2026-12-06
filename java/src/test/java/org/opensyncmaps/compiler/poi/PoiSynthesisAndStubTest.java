@@ -239,10 +239,11 @@ class PoiSynthesisAndStubTest {
             assertEquals(List.of("USA:NC"), pf.primarySection().featureVectors().instateCatDict().textPool().names());
         }
 
-        // Category 15 (cafe) and 32 (fuel) PI files must exist in every locale directory, not only LLT.
+        // Category 48 (cafe), 60 (fuel), and 1003 (Filling station parent) PI files must exist in every locale directory.
         for (String lang : MinimalTmdbStubWriter.LOCALE_DIRS) {
-            assertTrue(Files.exists(tmdb.resolve(lang).resolve("15.tmdb")), "Missing 15.tmdb in " + lang);
-            assertTrue(Files.exists(tmdb.resolve(lang).resolve("32.tmdb")), "Missing 32.tmdb in " + lang);
+            assertTrue(Files.exists(tmdb.resolve(lang).resolve("48.tmdb")), "Missing 48.tmdb in " + lang);
+            assertTrue(Files.exists(tmdb.resolve(lang).resolve("60.tmdb")), "Missing 60.tmdb in " + lang);
+            assertTrue(Files.exists(tmdb.resolve(lang).resolve("1003.tmdb")), "Missing 1003.tmdb in " + lang);
         }
     }
 

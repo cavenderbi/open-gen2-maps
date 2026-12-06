@@ -246,6 +246,8 @@ public final class OsmPoiSynthesizer {
                         input.latMicro());
                 allNearby.add(posting);
                 byCat.computeIfAbsent(input.categoryId(), k -> new ArrayList<>()).add(posting);
+                int parentGroupId = PoiDictAndTreeBuilder.parentGroupForCategoryId(input.categoryId());
+                byCat.computeIfAbsent(parentGroupId, k -> new ArrayList<>()).add(posting);
             }
             if (useStreaming) {
                 PoiSpellerIndexBuilder.BuiltNearbyCatalogFileIndex nearbyIdx =
