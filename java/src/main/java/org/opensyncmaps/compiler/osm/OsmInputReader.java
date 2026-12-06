@@ -1038,6 +1038,7 @@ public final class OsmInputReader {
             case "secondary" -> 65;
             case "tertiary" -> 55;
             case "residential", "living_street" -> 40;
+            case "service" -> 15;
             default -> 45;
         };
     }

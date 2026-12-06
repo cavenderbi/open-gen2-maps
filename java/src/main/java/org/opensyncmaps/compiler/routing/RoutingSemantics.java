@@ -298,7 +298,7 @@ public final class RoutingSemantics {
                      "secondary", "secondary_link", "tertiary" -> 80;
                 case "tertiary_link", "unclassified", "residential", "road" -> 50;
                 case "living_street" -> 20;
-                case "service" -> 30;
+                case "service" -> 15;
                 default -> 50;
             };
             case ANZ -> switch (hw) {
@@ -309,7 +309,7 @@ public final class RoutingSemantics {
                 case "primary_link", "secondary_link", "tertiary" -> 60;
                 case "tertiary_link", "unclassified", "residential", "road" -> 50;
                 case "living_street" -> 20;
-                case "service" -> 30;
+                case "service" -> 15;
                 default -> 50;
             };
             case NAUC -> switch (hw) {
@@ -319,6 +319,7 @@ public final class RoutingSemantics {
                 case "secondary", "primary_link" -> 65;
                 case "tertiary", "secondary_link" -> 55;
                 case "residential", "living_street", "tertiary_link", "unclassified" -> 40;
+                case "service" -> 15;
                 default -> 45;
             };
         };

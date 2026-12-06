@@ -376,6 +376,9 @@ class AcScaleAndJurisdictionTest {
         assertEquals(110, RoutingSemantics.defaultSpeedKph("motorway", RegionProfile.ANZ));
 
         assertEquals(40, RoutingSemantics.defaultSpeedKph("residential", RegionProfile.NAUC));
+        assertEquals(15, RoutingSemantics.defaultSpeedKph("service", RegionProfile.NAUC));
+        assertEquals(15, RoutingSemantics.defaultSpeedKph("service", RegionProfile.EU));
+        assertEquals(15, RoutingSemantics.defaultSpeedKph("service", RegionProfile.ANZ));
         assertEquals(105, RoutingSemantics.defaultSpeedKph("motorway", RegionProfile.NAUC));
 
         // Regional speed category classification
