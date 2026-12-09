@@ -70,7 +70,7 @@ public final class RoadBodyCodec {
         if (hasTail) {
             effectiveTuple[3] |= (byte) 0x80;
         }
-        boolean emitLenExt = family == 0 && rawLengthMeters > 9999;
+        boolean emitLenExt = rawLengthMeters > 9999;
         if (emitLenExt && lengthExtOffset == null) {
             throw new IllegalArgumentException("rawLength > 9999 in family 0 requires lengthExtOffset");
         }
@@ -155,11 +155,16 @@ public final class RoadBodyCodec {
         if (isSentinel) {
             out.writeBytes(tuple2);
         }
-        // Shortcut body attribute/cost varints (shortcut stream relative offset + raw_length + fastest_cost)
+        // Compressed shortcut body: two road-name/ref table indices (0 = none), then
+        // shortcutStreamOffset, rawLengthMeters, fastestCost, 3-byte compactValues, localWeightIndex.
+        Bigend128.writeUnsigned(out, 0L);
+        Bigend128.writeUnsigned(out, 0L);
         out.writeBytes(Bigend128.encodeUnsigned(shortcutStreamOffset));
         out.writeBytes(Bigend128.encodeUnsigned(rawLengthMeters));
         out.writeBytes(Bigend128.encodeUnsigned(fastestCost));
-        out.writeBytes(compactValues);
+        for (int i = 0; i < 3; i++) {
+            out.write(i < compactValues.length ? (compactValues[i] & 0xff) : 0);
+        }
 
         ByteBuffer wi = ByteBuffer.allocate(2).order(ByteOrder.LITTLE_ENDIAN).putShort((short) localWeightIndex);
         out.writeBytes(wi.array());

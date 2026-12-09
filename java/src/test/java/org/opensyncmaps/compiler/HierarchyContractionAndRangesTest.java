@@ -150,14 +150,16 @@ class HierarchyContractionAndRangesTest {
                 assertNotNull(budget, "Non-base node must carry distance_budget");
                 long fwd = budget.level0Forward().value();
                 long bwd = budget.level0Backward();
-                assertTrue(fwd >= 5_000);
-                assertTrue(bwd >= 5_000);
+                assertTrue(fwd >= 10 && fwd < 5_000, "Level-0 budget must allow local climb without disabling CH pruning: " + fwd);
+                assertTrue(bwd >= 10 && bwd < 5_000, "Level-0 backward budget must allow local climb without disabling CH pruning: " + bwd);
                 if (nodeOrd < shard.cutoffFlag()) {
                     assertEquals(fam, budget.levelDeltas().size(), "Nodes below cutoff carry per-level budget pairs");
                 }
-                for (LmoreDataShard.BudgetLevelPair pair : budget.levelDeltas()) {
-                    assertTrue(pair.forwardDelta().value() >= 500);
-                    assertTrue(pair.backwardDelta().value() >= 500);
+                for (int pi = 0; pi < budget.levelDeltas().size(); pi++) {
+                    LmoreDataShard.BudgetLevelPair pair = budget.levelDeltas().get(pi);
+                    long expectedMin = (pi + 1 == budget.levelDeltas().size()) ? 5_000L : (10L << Math.min(pi, 4));
+                    assertTrue(pair.forwardDelta().value() >= expectedMin);
+                    assertTrue(pair.backwardDelta().value() >= expectedMin);
                     fwd += pair.forwardDelta().value();
                     bwd += pair.backwardDelta().value();
                 }
@@ -815,6 +817,11 @@ class HierarchyContractionAndRangesTest {
             int bitLen = table4.encodeSentinel().bitLength();
             pos = (2 + bitLen + 7) / 8 + 2; // +2 bytes for tuple2
         }
+        // Skip the two Bigend128 road-name/ref indices before shortcutStreamOffset.
+        Bigend128.DecodeResult idx1 = Bigend128.decodeUnsigned(huffAndTailRaw, pos);
+        pos += idx1.bytesRead();
+        Bigend128.DecodeResult idx2 = Bigend128.decodeUnsigned(huffAndTailRaw, pos);
+        pos += idx2.bytesRead();
         return Bigend128.decodeUnsigned(huffAndTailRaw, pos).value();
     }
 

@@ -1088,15 +1088,19 @@ public final class LmoreShapesAndIndexBuilder {
         final ChEdge edge;
         final int ownerFamily;
         final int ownerNodeIdx;
+        final int lowerLevel;
+        final int upperLevel;
         final int contextByte;
         final boolean outgoing;
         int listIndex;
 
-        NonbaseIncEntry(ChEdge edge, int ownerFamily, int ownerNodeIdx, int contextByte, boolean outgoing) {
+        NonbaseIncEntry(ChEdge edge, int ownerFamily, int ownerNodeIdx, int lowerLevel, int upperLevel, boolean outgoing) {
             this.edge = edge;
             this.ownerFamily = ownerFamily;
             this.ownerNodeIdx = ownerNodeIdx;
-            this.contextByte = contextByte;
+            this.lowerLevel = lowerLevel;
+            this.upperLevel = upperLevel;
+            this.contextByte = contextIndex(lowerLevel, upperLevel);
             this.outgoing = outgoing;
         }
     }
@@ -1124,6 +1128,12 @@ public final class LmoreShapesAndIndexBuilder {
             for (int i = 0; i < owned.size(); i++) {
                 owned.get(i).ownedOrdinal = i;
             }
+            Comparator<NonbaseIncEntry> incOrder = Comparator
+                    .comparingInt((NonbaseIncEntry e) -> e.upperLevel).reversed()
+                    .thenComparingInt(e -> e.lowerLevel)
+                    .thenComparingInt(e -> e.edge.id);
+            outgoing.sort(incOrder);
+            incoming.sort(incOrder);
             int baseIncOff = owned.size();
             for (int i = 0; i < outgoing.size(); i++) {
                 outgoing.get(i).listIndex = baseIncOff + i;
@@ -1787,8 +1797,8 @@ public final class LmoreShapesAndIndexBuilder {
                 long l0Fwd = 0L;
                 long l0BackDelta = 0L;
                 if (localOrd < baseCutoff) {
-                    l0Fwd = Math.max(5_000L, (maxOutM + 99) / 100L);
-                    long l0Bwd = Math.max(5_000L, (maxInM + 99) / 100L);
+                    l0Fwd = computeLevel0Budget(maxOutM);
+                    long l0Bwd = computeLevel0Budget(maxInM);
                     l0BackDelta = l0Bwd - l0Fwd;
                 }
 
@@ -2038,7 +2048,7 @@ public final class LmoreShapesAndIndexBuilder {
     private static HierarchyPlan planHierarchy(EdgeCache edgeCache, boolean[] isRestrictedViaNode) {
         int arterialEstimate = 0;
         for (int ei = 0; ei < edgeCache.segCount; ei++) {
-            if ((edgeCache.attrB2[ei] & 0x0f) <= 4 && edgeCache.startNodeIdx[ei] != edgeCache.endNodeIdx[ei]) {
+            if ((edgeCache.attrB2[ei] & 0x0f) <= 3 && edgeCache.startNodeIdx[ei] != edgeCache.endNodeIdx[ei]) {
                 arterialEstimate++;
             }
         }
@@ -2050,8 +2060,8 @@ public final class LmoreShapesAndIndexBuilder {
         int nextEdgeId = 0;
         for (int ei = 0; ei < edgeCache.segCount; ei++) {
             int rt = edgeCache.attrB2[ei] & 0x0f;
-            if (rt > 4) {
-                continue; // Arterial hierarchy covers RoadType 4..0
+            if (rt > 3) {
+                continue; // Arterial hierarchy covers RoadType 3..0 (secondary..motorway)
             }
             int sIdx = edgeCache.startNodeIdx[ei];
             int eIdx = edgeCache.endNodeIdx[ei];
@@ -2073,6 +2083,7 @@ public final class LmoreShapesAndIndexBuilder {
         List<ChEdge>[] levelShortcuts = new List[MAX_CH_LEVELS + 1];
         int currentLevel = 0;
         int[] contractedLevel = new int[nodeCount];
+        short[] denseScCount = new short[nodeCount];
         ChEdge[] baseEdgeByIdx = new ChEdge[edgeCache.segCount];
         for (int i = 0; i < active.count; i++) {
             int bei = active.baseEdgeIdx[i];
@@ -2082,6 +2093,10 @@ public final class LmoreShapesAndIndexBuilder {
         }
 
         for (int round = 1; round <= MAX_CH_LEVELS; round++) {
+            int nextLvl = currentLevel + 1;
+            List<ChEdge> roundShortcuts = new ArrayList<>();
+            int maxPasses = (active.count < 200) ? 1 : 25;
+            for (int pass = 0; pass < maxPasses; pass++) {
             int m = active.count;
             int[] activeToDense = new int[Math.min(nodeCount, m * 2)];
             int activeNodeCount = 0;
@@ -2206,10 +2221,18 @@ public final class LmoreShapesAndIndexBuilder {
                     deg2Candidates.add(a);
                 } else if (deg == 3 && pairCount <= (inDeg + outDeg)) {
                     deg3Candidates.add(a);
+                } else if (deg == 4 && nextLvl >= 2 && pairCount <= (inDeg + outDeg)) {
+                    deg3Candidates.add(a);
                 }
             }
 
-            IntList pool = !deg2Candidates.isEmpty() ? deg2Candidates : deg3Candidates;
+            IntList pool = new IntList(deg2Candidates.size() + deg3Candidates.size());
+            for (int i = 0; i < deg2Candidates.size(); i++) {
+                pool.add(deg2Candidates.get(i));
+            }
+            for (int i = 0; i < deg3Candidates.size(); i++) {
+                pool.add(deg3Candidates.get(i));
+            }
             if (pool.isEmpty()) {
                 for (int a = 0; a < activeNodeCount; a++) {
                     denseToActive[activeToDense[a]] = -1;
@@ -2225,28 +2248,29 @@ public final class LmoreShapesAndIndexBuilder {
                     targetTier = rt;
                 }
             }
-            IntList tierPoolList = new IntList(pool.size());
-            for (int i = 0; i < pool.size(); i++) {
-                int a = pool.get(i);
-                if ((nodeMaxRt[a] & 0xff) == targetTier) {
-                    tierPoolList.add(a);
-                }
-            }
-            int[] tierPool = tierPoolList.toArray();
-            sortTierPool(tierPool, nodeNbrDeg, activeToDense, edgeCache.nodes.nodeIds);
-
-            int nextLvl = currentLevel + 1;
             boolean[] locked = new boolean[activeNodeCount];
             boolean[] contracted = new boolean[activeNodeCount];
-            List<ChEdge> roundShortcuts = new ArrayList<>();
+            List<ChEdge> passShortcuts = new ArrayList<>();
             short[] nodeOutScCount = new short[activeNodeCount];
             short[] nodeInScCount = new short[activeNodeCount];
 
-            boolean allowChain = (round == 1 && tierPool.length >= 4) || (round >= 2 && tierPool.length >= 3);
-            int[] twoNbrs = new int[2];
-            int[] nbNbrs = new int[2];
-            int contractedCount = 0;
-            for (int v : tierPool) {
+            for (int tier = targetTier; tier >= 0; tier--) {
+                IntList tierPoolList = new IntList(pool.size());
+                for (int i = 0; i < pool.size(); i++) {
+                    int a = pool.get(i);
+                    if ((nodeMaxRt[a] & 0xff) == tier) {
+                        tierPoolList.add(a);
+                    }
+                }
+                if (tierPoolList.isEmpty()) continue;
+                int[] tierPool = tierPoolList.toArray();
+                sortTierPool(tierPool, nodeNbrDeg, activeToDense, edgeCache.nodes.nodeIds);
+
+                boolean allowChain = (round == 1 && tierPool.length >= 4) || (round >= 2 && tierPool.length >= 3);
+                int[] twoNbrs = new int[2];
+                int[] nbNbrs = new int[2];
+                int contractedCount = 0;
+                for (int v : tierPool) {
                 if (locked[v] || hasLockedNeighbor(v, inHead, inArcs, outHead, outArcs, active, denseToActive, locked)) {
                     continue;
                 }
@@ -2286,7 +2310,7 @@ public final class LmoreShapesAndIndexBuilder {
                                     nodeOutScCount, nodeInScCount);
                             if (!made.isEmpty()) {
                                 nextEdgeId += made.size();
-                                roundShortcuts.addAll(made);
+                                passShortcuts.addAll(made);
                                 contracted[v] = true;
                                 contracted[v2] = true;
                                 contractedLevel[activeToDense[v]] = nextLvl;
@@ -2318,7 +2342,9 @@ public final class LmoreShapesAndIndexBuilder {
                         if (fromA == toA || active.id[inAe] == active.id[outAe]) {
                             continue;
                         }
-                        if (nodeOutScCount[fromA] >= 60 || nodeInScCount[toA] >= 60) {
+                        if (nodeOutScCount[fromA] >= 60 || nodeInScCount[toA] >= 60
+                                || denseScCount[activeToDense[fromA]] >= 80
+                                || denseScCount[activeToDense[toA]] >= 80) {
                             ok = false;
                             break;
                         }
@@ -2341,9 +2367,11 @@ public final class LmoreShapesAndIndexBuilder {
                     for (ChEdge sc : made) {
                         nodeOutScCount[denseToActive[sc.startNodeIdx]]++;
                         nodeInScCount[denseToActive[sc.endNodeIdx]]++;
+                        denseScCount[sc.startNodeIdx]++;
+                        denseScCount[sc.endNodeIdx]++;
                     }
                     nextEdgeId += made.size();
-                    roundShortcuts.addAll(made);
+                    passShortcuts.addAll(made);
                     contracted[v] = true;
                     contractedLevel[activeToDense[v]] = nextLvl;
                     contractedCount++;
@@ -2351,17 +2379,17 @@ public final class LmoreShapesAndIndexBuilder {
                     lockNeighbors(v, inHead, inArcs, outHead, outArcs, active, denseToActive, locked);
                 }
             }
+            }
 
-            if (roundShortcuts.isEmpty()) {
+            if (passShortcuts.isEmpty()) {
                 for (int a = 0; a < activeNodeCount; a++) {
                     denseToActive[activeToDense[a]] = -1;
                 }
                 break;
             }
-            currentLevel = nextLvl;
-            levelShortcuts[currentLevel] = roundShortcuts;
+            roundShortcuts.addAll(passShortcuts);
 
-            ActiveEdges nextActive = new ActiveEdges(m + roundShortcuts.size());
+            ActiveEdges nextActive = new ActiveEdges(m + passShortcuts.size());
             for (int ae = 0; ae < m; ae++) {
                 int as = denseToActive[active.startNodeIdx[ae]];
                 int aEnd = denseToActive[active.endNodeIdx[ae]];
@@ -2369,13 +2397,20 @@ public final class LmoreShapesAndIndexBuilder {
                     nextActive.addFromExisting(active, ae);
                 }
             }
-            for (ChEdge sc : roundShortcuts) {
+            for (ChEdge sc : passShortcuts) {
                 nextActive.addShortcut(sc);
             }
             for (int a = 0; a < activeNodeCount; a++) {
                 denseToActive[activeToDense[a]] = -1;
             }
             active = nextActive;
+            } // end pass loop
+
+            if (roundShortcuts.isEmpty()) {
+                break;
+            }
+            currentLevel = nextLvl;
+            levelShortcuts[currentLevel] = roundShortcuts;
         }
 
         if (currentLevel == 0) {
@@ -2410,6 +2445,17 @@ public final class LmoreShapesAndIndexBuilder {
                 if (nodeFamily[sc.endNodeIdx] == 0) {
                     nodeFamily[sc.endNodeIdx] = currentLevel;
                 }
+            }
+        }
+        // Keep uncontracted motorway/trunk/primary/secondary intersections in the top tier so
+        // deg>=4 junctions without adjacent shortcuts do not drop to family 0 and fragment data.binaryK.
+        for (int ei = 0; ei < edgeCache.segCount; ei++) {
+            int rt = edgeCache.attrB2[ei] & 0x0f;
+            if (rt <= 3) {
+                int u = edgeCache.startNodeIdx[ei];
+                int v = edgeCache.endNodeIdx[ei];
+                if (nodeFamily[u] == 0) nodeFamily[u] = currentLevel;
+                if (nodeFamily[v] == 0) nodeFamily[v] = currentLevel;
             }
         }
         for (int v = 0; v < nodeCount; v++) {
@@ -2544,40 +2590,20 @@ public final class LmoreShapesAndIndexBuilder {
         int fu = nodeFamily[u];
         int fv = nodeFamily[v];
         if (fu <= fv) {
-            if (e.level == 0) {
-                if ((baseDirFlags & 1) != 0) {
-                    if (fu > 0) ensureOwnedCopy(plan.getPlan(fu, u), e, true, true, fv);
-                    if (fv > 0) ensureIncidentRef(plan.getPlan(fv, v), e, fu, u, false);
-                }
-                if ((baseDirFlags & 2) != 0) {
-                    if (fu > 0) ensureOwnedCopy(plan.getPlan(fu, u), e, true, false, fv);
-                    if (fv > 0) ensureIncidentRef(plan.getPlan(fv, v), e, fu, u, true);
-                }
-            } else {
-                if (fu > 0) {
-                    ensureOwnedCopy(plan.getPlan(fu, u), e, true, true, fv);
-                }
-                if (fv > 0) {
-                    ensureIncidentRef(plan.getPlan(fv, v), e, fu, u, false);
-                }
+            boolean out = (e.level > 0) || (baseDirFlags & 1) != 0;
+            if (fu > 0) {
+                ensureOwnedCopy(plan.getPlan(fu, u), e, true, out, fv);
+            }
+            if (fv > 0) {
+                ensureIncidentRef(plan.getPlan(fv, v), e, fu, u, !out);
             }
         } else {
-            if (e.level == 0) {
-                if ((baseDirFlags & 1) != 0) {
-                    if (fv > 0) ensureOwnedCopy(plan.getPlan(fv, v), e, false, false, fu);
-                    if (fu > 0) ensureIncidentRef(plan.getPlan(fu, u), e, fv, v, true);
-                }
-                if ((baseDirFlags & 2) != 0) {
-                    if (fv > 0) ensureOwnedCopy(plan.getPlan(fv, v), e, false, true, fu);
-                    if (fu > 0) ensureIncidentRef(plan.getPlan(fu, u), e, fv, v, false);
-                }
-            } else {
-                if (fv > 0) {
-                    ensureOwnedCopy(plan.getPlan(fv, v), e, false, false, fu);
-                }
-                if (fu > 0) {
-                    ensureIncidentRef(plan.getPlan(fu, u), e, fv, v, true);
-                }
+            boolean out = (e.level == 0) && (baseDirFlags & 1) == 0;
+            if (fv > 0) {
+                ensureOwnedCopy(plan.getPlan(fv, v), e, false, out, fu);
+            }
+            if (fu > 0) {
+                ensureIncidentRef(plan.getPlan(fu, u), e, fv, v, !out);
             }
         }
     }
@@ -2613,7 +2639,8 @@ public final class LmoreShapesAndIndexBuilder {
             }
         }
         int lvl = edge.level;
-        plan.owned.add(new NonbaseOwnedEntry(edge, traverseForward, isOutgoing, targetFamily, lvl, lvl));
+        int upper = Math.max(lvl, Math.min(plan.family, targetFamily));
+        plan.owned.add(new NonbaseOwnedEntry(edge, traverseForward, isOutgoing, targetFamily, lvl, upper));
     }
 
     private static void ensureIncidentRef(
@@ -2628,7 +2655,9 @@ public final class LmoreShapesAndIndexBuilder {
                 return;
             }
         }
-        list.add(new NonbaseIncEntry(edge, ownerFamily, ownerNodeIdx, contextIndex(ownerFamily, ownerFamily), outgoing));
+        int lower = (ownerFamily == 0) ? 0 : edge.level;
+        int upper = (ownerFamily == 0) ? 0 : Math.max(lower, Math.min(plan.family, ownerFamily));
+        list.add(new NonbaseIncEntry(edge, ownerFamily, ownerNodeIdx, lower, upper, outgoing));
     }
 
     private static int countValidBypassPairs(
@@ -2986,11 +3015,14 @@ public final class LmoreShapesAndIndexBuilder {
                         int ownerB;
                         int oppB;
                         List<OsmInputReader.FixedPoint> longPolyline = null;
-                        if (e.level > 0 && e.lengthMetres > 9999) {
+                        Long lenExtOff = null;
+                        if (e.lengthMetres > 9999) {
                             longPolyline = assemblePolyline(e, oe.traverseForward, edgeCache, segments);
                             ownerB = bearing7(longPolyline.get(0), longPolyline.get(1));
                             oppB = bearing7(longPolyline.get(longPolyline.size() - 1),
                                     longPolyline.get(longPolyline.size() - 2));
+                            lenExtOff = cachedShapeOut.position();
+                            cachedShapeOut.writeBytes(encodeCachedShapeForSegment(longPolyline, e.lengthMetres));
                         } else {
                             int packedBearings = computeEndpointBearings(e, oe.traverseForward, edgeCache, segments);
                             ownerB = packedBearings >>> 8;
@@ -3015,7 +3047,7 @@ public final class LmoreShapesAndIndexBuilder {
                             byte[] body = RoadBodyCodec.encodeUncompressedBody(
                                     ownerB, oppB, targetOrd, delta, tuple4,
                                     (int) table3.sentinelIndex(), table3,
-                                    e.lengthMetres, attrPrefix, f, null, tails);
+                                    e.lengthMetres, attrPrefix, f, lenExtOff, tails);
                             bodies.add(body);
                             flags.add(oe.contextFlag);
                             maxBaseOutM = Math.max(maxBaseOutM, e.lengthMetres);
@@ -3026,18 +3058,13 @@ public final class LmoreShapesAndIndexBuilder {
                             allWeights.add(new ShortcutsAndShardBuilder.WeightInputs(
                                     e.lengthMetres, e.fastestCost, Math.min(1.0, e.speedKph / 130.0)));
 
-                            Long lenExtOff = null;
-                            if (e.lengthMetres > 9999) {
-                                lenExtOff = cachedShapeOut.position();
-                                cachedShapeOut.writeBytes(encodeCachedShapeForSegment(longPolyline, e.lengthMetres));
-                            }
                             int classByte = (e.minRoadType & 0x0f) | (1 << 4);
                             byte[] tuple2 = new byte[]{(byte) classByte, 0x01};
                             byte[] body = RoadBodyCodec.encodeCompressedShortcutBody(
                                     ownerB, oppB, targetOrd, delta, tuple2,
                                     (int) table4.sentinelIndex(), table4,
                                     relOff, e.lengthMetres, (int) Math.round(e.fastestCost),
-                                    new byte[]{0x10}, localWeightIdx, lenExtOff, List.of());
+                                    new byte[]{0x00, 0x00, 0x00}, localWeightIdx, lenExtOff, List.of());
                             bodies.add(body);
                             flags.add(oe.contextFlag);
 
@@ -3078,16 +3105,17 @@ public final class LmoreShapesAndIndexBuilder {
                         }
                     }
 
-                    long l0Fwd = Math.max(5_000L, (Math.max(maxBaseOutM, maxOutByLevel[0]) + 99) / 100L);
-                    long l0Bwd = Math.max(5_000L, (Math.max(maxBaseInM, maxInByLevel[0]) + 99) / 100L);
+                    long l0Fwd = computeLevel0Budget(Math.max(maxBaseOutM, maxOutByLevel[0]));
+                    long l0Bwd = computeLevel0Budget(Math.max(maxBaseInM, maxInByLevel[0]));
                     long l0BackDelta = l0Bwd - l0Fwd;
                     int pairCount = (localOrd < cutoffFlag) ? f : Math.max(1, f - 1);
                     long[][] levelPairs = new long[pairCount][2];
                     long prevFwd = l0Fwd;
                     long prevBwd = l0Bwd;
                     for (int lvl = 1; lvl <= pairCount; lvl++) {
-                        long lvlFwd = Math.max(prevFwd + 500L, (maxOutByLevel[Math.min(lvl, f)] + 99) / 100L);
-                        long lvlBwd = Math.max(prevBwd + 500L, (maxInByLevel[Math.min(lvl, f)] + 99) / 100L);
+                        long minDelta = (lvl == pairCount) ? 5_000L : (10L << Math.min(lvl - 1, 4));
+                        long lvlFwd = Math.max(prevFwd + minDelta, (maxOutByLevel[Math.min(lvl, f)] + 99) / 100L);
+                        long lvlBwd = Math.max(prevBwd + minDelta, (maxInByLevel[Math.min(lvl, f)] + 99) / 100L);
                         levelPairs[lvl - 1][0] = lvlFwd - prevFwd;
                         levelPairs[lvl - 1][1] = lvlBwd - prevBwd;
                         prevFwd = lvlFwd;
@@ -3104,7 +3132,7 @@ public final class LmoreShapesAndIndexBuilder {
                     int g2OwnedCount = np.owned.size() - g1OwnedCount;
 
                     shardNodes.add(new ShortcutsAndShardBuilder.ShardNodeSpec(
-                            true, !bodies.isEmpty(), false, false, false,
+                            true, false, false, false, false,
                             0, 0,
                             g1OwnedCount + np.outgoing.size(), g2OwnedCount + np.incoming.size(),
                             g1OwnedCount, g2OwnedCount,
@@ -4336,6 +4364,11 @@ public final class LmoreShapesAndIndexBuilder {
             buf.get(out);
             return out;
         }
+    }
+
+    /** Computes level-0 distance_budget in 100 m units (1 km floor so CH climbs promptly). */
+    private static long computeLevel0Budget(long maxEdgeMetres) {
+        return Math.max(10L, (maxEdgeMetres + 99) / 100L);
     }
 
     private static byte[] zlibCompress(byte[] raw) {
