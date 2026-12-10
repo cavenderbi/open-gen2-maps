@@ -317,14 +317,16 @@ public final class CardCompilerPipeline {
                                 pl.recordIdx(), 0, pl.localNodeOrdinal(), pl.ownedOrdinal(), true, 0));
             }
             for (OsmInputReader.OsmAddressPoint ap : dataset.addressPoints) {
-                String fallbackCity = cfg.defaultCity;
-                if (ap.city() == null || ap.city().isEmpty()) {
+                acc.recordAddressPoint(cfg.defaultCountry, cfg.defaultState, cfg.defaultCity, ap);
+                if (!ap.city().isEmpty()) {
                     String resolved = dataset.lookupCity(ap.latE5(), ap.lonE5());
-                    if (!resolved.isEmpty()) {
-                        fallbackCity = resolved;
+                    if (!resolved.isEmpty() && !resolved.equalsIgnoreCase(ap.city())) {
+                        OsmInputReader.OsmAddressPoint geoAp = new OsmInputReader.OsmAddressPoint(
+                                ap.osmId(), ap.latE5(), ap.lonE5(), ap.houseNumber(),
+                                ap.street(), resolved, ap.state(), ap.postcode(), ap.country());
+                        acc.recordAddressPoint(cfg.defaultCountry, cfg.defaultState, resolved, geoAp);
                     }
                 }
-                acc.recordAddressPoint(cfg.defaultCountry, cfg.defaultState, fallbackCity, ap);
             }
             AcBinBuilder.BuildConfig acCfg = new AcBinBuilder.BuildConfig(
                     Instant.now().getEpochSecond(),
@@ -418,7 +420,17 @@ public final class CardCompilerPipeline {
             var countryEntry = findEntryIgnoreCase(hierarchy, country);
             var stateEntry = countryEntry != null ? findEntryIgnoreCase(countryEntry.getValue(), state) : null;
             var cityEntry = stateEntry != null ? findEntryIgnoreCase(stateEntry.getValue(), city) : null;
-            StreetAccum target = cityEntry != null ? findIgnoreCase(cityEntry.getValue(), ap.street()) : null;
+            StreetAccum target = cityEntry != null ? findStreetMatch(cityEntry.getValue(), ap.street()) : null;
+            if (target == null && stateEntry != null) {
+                String geoCity = dataset.lookupCity(ap.latE5(), ap.lonE5());
+                if (!geoCity.isEmpty() && !geoCity.equalsIgnoreCase(city)) {
+                    var geoCityEntry = findEntryIgnoreCase(stateEntry.getValue(), geoCity);
+                    if (geoCityEntry != null) {
+                        cityEntry = geoCityEntry;
+                        target = findStreetMatch(geoCityEntry.getValue(), ap.street());
+                    }
+                }
+            }
             if (target != null) {
                 target.houses().add(new AcBinBuilder.HousePointSpec(
                         ap.houseNumber(), ap.lonE5(), ap.latE5()));
@@ -518,6 +530,19 @@ public final class CardCompilerPipeline {
         long acBytesWritten = AcBinBuilder.buildToFile(
                 acOutPath, countrySpecs, allStateIntersections, acCfg);
         return new AcCompileResult(acBytesWritten, totalStreets, totalHousePoints, totalIntersections);
+    }
+
+    private static <T> T findStreetMatch(Map<String, T> map, String streetName) {
+        T exact = findIgnoreCase(map, streetName);
+        if (exact != null) return exact;
+        String targetCanon = ExternalAcAccumulator.canonicalStreetKey(streetName);
+        if (targetCanon.isEmpty()) return null;
+        for (Map.Entry<String, T> e : map.entrySet()) {
+            if (ExternalAcAccumulator.canonicalStreetKey(e.getKey()).equals(targetCanon)) {
+                return e.getValue();
+            }
+        }
+        return null;
     }
 
     private static <T> T findIgnoreCase(Map<String, T> map, String target) {

@@ -490,6 +490,25 @@ class ExternalAcScaleTest {
         assertTrue(noPhHdr.rootTrie().nodes().size() >= 2);
     }
 
+    @Test
+    void canonicalStreetKeyMatchesAbbreviatedAndSpacedHouses(@TempDir Path tempDir) throws Exception {
+        Path extAc = tempDir.resolve("canon_ac.bin");
+        ExternalAcAccumulator.AcResult res;
+        try (ExternalAcAccumulator acc = ExternalAcAccumulator.openTemp("canon-ac-test-")) {
+            acc.recordStreetSegment(
+                    "USA", "NC", "Gastonia", "East  Franklin Boulevard",
+                    3525995, -8111050, 1L, 2L, 3525995, -8111050, 3526050, -8110950,
+                    "28054", AcBinBuilder.MapRefKey.of(0, 0, 0, 0, true, 0));
+            acc.recordAddressPoint("USA", "NC", "Gastonia",
+                    new OsmInputReader.OsmAddressPoint(10L, 3526000, -8111040, 3778, "E. Franklin Blvd", "Gastonia", "NC", "28054", "USA"));
+            acc.recordAddressPoint("USA", "NC", "Gastonia",
+                    new OsmInputReader.OsmAddressPoint(11L, 3526020, -8111000, 3800, "EAST FRANKLIN BOULEVARD", "Gastonia", "NC", "28054", "USA"));
+            res = acc.toAcBin(extAc, RegionProfile.NAUC, "USA", "NC", "Gastonia", 3526000, -8111000, null);
+        }
+        assertEquals(1, res.streetCount());
+        assertEquals(2, res.housePoints());
+    }
+
     private static byte[] readPagedLogicalStream(Path indexPath) throws Exception {
         byte[] fileBytes = Files.readAllBytes(indexPath);
         try (FileChannelKaitaiStream ks = FileChannelKaitaiStream.openReadOnly(indexPath)) {

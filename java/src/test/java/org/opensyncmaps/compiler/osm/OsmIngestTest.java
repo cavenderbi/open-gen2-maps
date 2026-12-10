@@ -123,4 +123,85 @@ class OsmIngestTest {
             assertTrue(ds.roadSegments.stream().anyMatch(s -> s.osmWayId() == 102L));
         }
     }
+
+    @Test
+    void wayAndMultipolygonPoisAndPlaceCityFallback(@TempDir Path tempDir) throws Exception {
+        Path osm = tempDir.resolve("poi_city.osm");
+        Files.writeString(osm, """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <osm version="0.6">
+                  <node id="1" lat="35.2000" lon="-81.0700">
+                    <tag k="place" v="town"/>
+                    <tag k="name" v="Belmont"/>
+                  </node>
+                  <node id="2" lat="35.2010" lon="-81.0700"/>
+                  <node id="3" lat="35.2010" lon="-81.0690"/>
+                  <node id="4" lat="35.2000" lon="-81.0690"/>
+                  <node id="5" lat="35.2500" lon="-81.1100"/>
+                  <node id="6" lat="35.2505" lon="-81.1100"/>
+                  <node id="7" lat="35.2505" lon="-81.1095"/>
+                  <node id="8" lat="35.2500" lon="-81.1095"/>
+                  <node id="9" lat="35.1900" lon="-81.0600"/>
+                  <node id="10" lat="35.1950" lon="-81.0600"/>
+                  <node id="11" lat="35.1950" lon="-81.0550"/>
+                  <node id="12" lat="35.1900" lon="-81.0550"/>
+                  <node id="13" lat="35.1920" lon="-81.0580"/>
+                  <node id="14" lat="35.1920" lon="-81.0570"/>
+                  <way id="200">
+                    <nd ref="1"/><nd ref="2"/><nd ref="3"/><nd ref="4"/><nd ref="1"/>
+                    <tag k="building" v="yes"/>
+                    <tag k="amenity" v="cinema"/>
+                    <tag k="name" v="Regal  Franklin Square"/>
+                  </way>
+                  <way id="201">
+                    <nd ref="5"/><nd ref="6"/><nd ref="7"/><nd ref="8"/><nd ref="5"/>
+                    <tag k="building" v="yes"/>
+                  </way>
+                  <way id="202">
+                    <nd ref="9"/><nd ref="10"/><nd ref="11"/><nd ref="12"/><nd ref="9"/>
+                  </way>
+                  <way id="203">
+                    <nd ref="13"/><nd ref="14"/>
+                    <tag k="highway" v="residential"/>
+                    <tag k="name" v="Lake Wylie  Road"/>
+                  </way>
+                  <way id="204">
+                    <nd ref="1"/><nd ref="2"/>
+                    <tag k="highway" v="residential"/>
+                    <tag k="name" v="Gaither  Road"/>
+                  </way>
+                  <relation id="300">
+                    <member type="way" ref="201" role="outer"/>
+                    <tag k="type" v="multipolygon"/>
+                    <tag k="shop" v="supermarket"/>
+                    <tag k="name" v="Franklin Market"/>
+                  </relation>
+                  <relation id="301">
+                    <member type="way" ref="202" role="outer"/>
+                    <tag k="type" v="boundary"/>
+                    <tag k="boundary" v="census"/>
+                    <tag k="name" v="Lake Wylie"/>
+                  </relation>
+                </osm>
+                """);
+        OsmInputReader reader = new OsmInputReader();
+        OsmInputReader.Options opts = new OsmInputReader.Options();
+        opts.collectMinimapFeatures = false;
+        try (InMemoryNodeStore store = new InMemoryNodeStore()) {
+            OsmInputReader.OsmDataset ds = reader.read(osm, store, opts);
+            assertEquals(2, ds.pois.size());
+            assertTrue(ds.pois.stream().anyMatch(p -> p.name().equals("Regal Franklin Square")));
+            assertTrue(ds.pois.stream().anyMatch(p -> p.name().equals("Franklin Market")));
+
+            OsmInputReader.OsmRoadSegment lakeWylieSeg = ds.roadSegments.stream()
+                    .filter(s -> s.osmWayId() == 203L).findFirst().orElseThrow();
+            assertEquals("Lake Wylie Road", lakeWylieSeg.name());
+            assertEquals("Lake Wylie", lakeWylieSeg.city());
+
+            OsmInputReader.OsmRoadSegment gaitherSeg = ds.roadSegments.stream()
+                    .filter(s -> s.osmWayId() == 204L).findFirst().orElseThrow();
+            assertEquals("Gaither Road", gaitherSeg.name());
+            assertEquals("Belmont", gaitherSeg.city());
+        }
+    }
 }

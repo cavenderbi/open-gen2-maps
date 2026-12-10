@@ -84,10 +84,9 @@ class X11Driver:
                                        ctypes.byref(rx), ctypes.byref(ry), ctypes.byref(child))
         return rx.value, ry.value, attrs.width, attrs.height
 
-    def tap_guest(self, win, gx, gy, menu_bar_px=24, status_bar_px=24, hold_sec=0.60):
+    def guest_to_screen(self, win, gx, gy, menu_bar_px=24, status_bar_px=24):
         rx, ry, w, h = self.get_window_rect(win)
         if w > GUEST_W and (h - GUEST_H) > 60:
-            # Desktop WM (e.g. GNOME) includes titlebar + window borders around 800x528 client
             x_off = (w - GUEST_W) / 2.0
             y_off = 24.0 + (h - GUEST_H - 48.0) * 0.705
             sx = int(rx + x_off + gx)
@@ -99,6 +98,10 @@ class X11Driver:
             fb_h = max(1, h - top_px - bot_px)
             sx = int(rx + (gx / GUEST_W) * w)
             sy = int(ry + top_px + (gy / GUEST_H) * fb_h)
+        return rx, ry, w, h, sx, sy
+
+    def tap_guest(self, win, gx, gy, menu_bar_px=24, status_bar_px=24, hold_sec=0.60):
+        rx, ry, w, h, sx, sy = self.guest_to_screen(win, gx, gy, menu_bar_px, status_bar_px)
         print(f"  -> X11 tap win={hex(win)} rect=({rx},{ry},{w}x{h}) guest=({gx},{gy}) screen=({sx},{sy}) hold={hold_sec:.2f}s")
         self.xtst.XTestFakeMotionEvent(self.dpy, -1, sx - 2, sy - 2, 0)
         self.x11.XSync(self.dpy, False)
@@ -112,6 +115,27 @@ class X11Driver:
         self.xtst.XTestFakeButtonEvent(self.dpy, 1, False, 0)
         self.x11.XSync(self.dpy, False)
         time.sleep(0.15)
+
+    def drag_guest(self, win, gx1, gy1, gx2, gy2, steps=12):
+        _, _, _, _, sx1, sy1 = self.guest_to_screen(win, gx1, gy1)
+        _, _, _, _, sx2, sy2 = self.guest_to_screen(win, gx2, gy2)
+        print(f"  -> X11 drag win={hex(win)} guest=({gx1},{gy1})->({gx2},{gy2}) screen=({sx1},{sy1})->({sx2},{sy2})")
+        self.xtst.XTestFakeMotionEvent(self.dpy, -1, sx1, sy1, 0)
+        self.x11.XSync(self.dpy, False)
+        time.sleep(0.1)
+        self.xtst.XTestFakeButtonEvent(self.dpy, 1, True, 0)
+        self.x11.XSync(self.dpy, False)
+        time.sleep(0.1)
+        for i in range(1, steps + 1):
+            ix = int(sx1 + (sx2 - sx1) * i / steps)
+            iy = int(sy1 + (sy2 - sy1) * i / steps)
+            self.xtst.XTestFakeMotionEvent(self.dpy, -1, ix, iy, 0)
+            self.x11.XSync(self.dpy, False)
+            time.sleep(0.03)
+        time.sleep(0.1)
+        self.xtst.XTestFakeButtonEvent(self.dpy, 1, False, 0)
+        self.x11.XSync(self.dpy, False)
+        time.sleep(0.2)
 
 
 def write_route_json(device_dir: Path, lat: float, lon: float, course: int = 0):
@@ -177,9 +201,17 @@ def is_map_black(png_path: Path) -> bool:
 
 
 def is_splash_screen(png_path: Path) -> bool:
-    """Returns True if the top HMI bar (clock/corners) is still black (splash/maintenance)."""
+    """Returns True if the top HMI bar (Phone/clock/Navigation) is still black (splash/maintenance)."""
+    h_out = subprocess.run(
+        ["convert", str(png_path), "-format", "%h", "info:"],
+        capture_output=True, text=True, check=False,
+    ).stdout.strip()
+    try:
+        crop_geo = "600x40+100+76" if int(h_out) > 550 else "600x40+100+28"
+    except ValueError:
+        crop_geo = "600x40+100+76"
     out = subprocess.run(
-        ["convert", str(png_path), "-crop", "600x60+100+40", "+repage", "-format", "%[fx:mean]", "info:"],
+        ["convert", str(png_path), "-crop", crop_geo, "+repage", "-format", "%[fx:mean]", "info:"],
         capture_output=True, text=True, check=False,
     ).stdout.strip()
     try:
@@ -197,12 +229,13 @@ def main():
     ap.add_argument("--boot", default="cold", choices=["cold", "warm", "resume"])
     ap.add_argument("--timeout", type=int, default=120)
     ap.add_argument("--boot-wait", type=int, default=35, help="Seconds to wait for WinCE + Nav boot before taps")
+    ap.add_argument("--exit-after-taps", action="store_true", help="Exit CERF cleanly right after taps finish")
     ap.add_argument("--hold-sec", type=float, default=0.60, help="Mouse button hold duration in seconds per tap")
     ap.add_argument("--log-cats", default="CERF,CAUTION,NKDBG,GUEST,TRACE")
     ap.add_argument("--log-file", default="/tmp/cerf-harness.log")
     ap.add_argument("--screenshot-dir", default="/tmp/cerf-shots")
     ap.add_argument("--tap", action="append", default=[],
-                    help="Tap spec: x,y[:wait_sec][:retry] or type:TEXT[:wait_sec] in 800x480 guest coordinates")
+                    help="Tap spec: x,y[:wait_sec][:retry], sleep:sec, wait_map[:max_sec], or type:TEXT[:wait_sec]")
     args = ap.parse_args()
 
     cerf_bin = Path(args.cerf_bin).resolve()
@@ -256,6 +289,14 @@ def main():
         prev_png = boot_png
         for idx, spec in enumerate(args.tap, 1):
             parts = spec.split(":")
+            if parts[0] == "sleep":
+                wait_s = float(parts[1]) if len(parts) > 1 and parts[1] else 5.0
+                out_png = shot_dir / f"{idx:02d}_sleep_{int(round(wait_s))}.png"
+                print(f"Sleep {idx}: {wait_s}s")
+                time.sleep(wait_s)
+                capture_window(win, out_png)
+                prev_png = out_png
+                continue
             if parts[0] == "wait_map":
                 max_wait = float(parts[1]) if len(parts) > 1 and parts[1] else 45.0
                 out_png = shot_dir / f"{idx:02d}_wait_map.png"
@@ -268,6 +309,16 @@ def main():
                         capture_window(win, out_png)
                         break
                     time.sleep(2.0)
+                prev_png = out_png
+                continue
+            if parts[0] == "drag":
+                x1, y1, x2, y2 = map(int, parts[1].split(","))
+                wait_s = float(parts[2]) if len(parts) > 2 and parts[2] else 3.0
+                out_png = shot_dir / f"{idx:02d}_drag_{x1}_{y1}_to_{x2}_{y2}.png"
+                print(f"Drag {idx}: ({x1},{y1})->({x2},{y2}), wait {wait_s}s")
+                x11.drag_guest(win, x1, y1, x2, y2)
+                time.sleep(wait_s)
+                capture_window(win, out_png)
                 prev_png = out_png
                 continue
             if parts[0] == "type":
@@ -299,6 +350,10 @@ def main():
                 print("  Screen unchanged, retrying tap...")
             prev_png = out_png
 
+        if args.exit_after_taps:
+            time.sleep(2.0)
+            print(f"Taps finished (--exit-after-taps). Log: {args.log_file}, Screenshots: {shot_dir}")
+            return 0
         rc = proc.wait(timeout=args.timeout + 15)
         print(f"CERF exited with code {rc}. Log: {args.log_file}, Screenshots: {shot_dir}")
         return 0

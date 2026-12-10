@@ -25,9 +25,12 @@ import javax.xml.stream.XMLInputFactory;
 import javax.xml.stream.XMLStreamConstants;
 import javax.xml.stream.XMLStreamException;
 import javax.xml.stream.XMLStreamReader;
+import org.locationtech.jts.algorithm.locate.IndexedPointInAreaLocator;
+import org.locationtech.jts.algorithm.locate.PointOnGeometryLocator;
 import org.locationtech.jts.geom.Coordinate;
 import org.locationtech.jts.geom.Envelope;
 import org.locationtech.jts.geom.Geometry;
+import org.locationtech.jts.geom.Location;
 import org.locationtech.jts.geom.LineString;
 import org.locationtech.jts.geom.LinearRing;
 import org.locationtech.jts.geom.Point;
@@ -78,6 +81,17 @@ public final class OsmInputReader {
             "town", 69,
             "suburb", 71,
             "village", 73);
+
+    private static final Map<String, Integer> PLACE_FALLBACK_RANKS = Map.of(
+            "city", 0,
+            "town", 1,
+            "village", 2,
+            "suburb", 3,
+            "hamlet", 4);
+
+    private static final int PLACE_FALLBACK_MAX_DIST_E5 = 15_000;
+
+    private record PlaceNode(int latE5, int lonE5, String name, int rank) {}
 
     private static final PrecisionModel E5_PM = new PrecisionModel(1.0);
     private static final GeometryPrecisionReducer E5_REDUCER = new GeometryPrecisionReducer(E5_PM);
@@ -158,6 +172,7 @@ public final class OsmInputReader {
         public long nodesScanned;
         public long waysScanned;
         private STRtree cityBoundaryIndex;
+        private STRtree placeIndex;
 
         private final RocksDbOsmSpillStore spillStore;
         private final Cleaner.Cleanable cleanable;
@@ -183,8 +198,8 @@ public final class OsmInputReader {
                 @Override
                 public OsmAddressPoint get(int index) {
                     OsmAddressPoint ap = rawAddr.get(index);
-                    if (ap.city().isEmpty() && cityBoundaryIndex != null) {
-                        String resolved = lookupCityName(cityBoundaryIndex, ap.latE5(), ap.lonE5());
+                    if (ap.city().isEmpty()) {
+                        String resolved = lookupCity(ap.latE5(), ap.lonE5());
                         if (!resolved.isEmpty()) {
                             return new OsmAddressPoint(
                                     ap.osmId(), ap.latE5(), ap.lonE5(), ap.houseNumber(),
@@ -214,9 +229,9 @@ public final class OsmInputReader {
             if (lonE5 > maxLonE5) maxLonE5 = lonE5;
         }
 
-        /** Resolves the municipal admin_level=8 city name containing {@code (latE5, lonE5)}, or {@code ""}. */
+        /** Resolves the municipal/CDP or nearest place city name containing {@code (latE5, lonE5)}, or {@code ""}. */
         public String lookupCity(int latE5, int lonE5) {
-            return cityBoundaryIndex == null ? "" : lookupCityName(cityBoundaryIndex, latE5, lonE5);
+            return lookupCityName(cityBoundaryIndex, placeIndex, latE5, lonE5);
         }
 
         /** Releases in-heap minimap feature caches once minimap compilation completes. */
@@ -249,6 +264,7 @@ public final class OsmInputReader {
         @Override
         public void close() {
             cityBoundaryIndex = null;
+            placeIndex = null;
             if (cleanable != null) {
                 cleanable.clean();
             }
@@ -325,7 +341,9 @@ public final class OsmInputReader {
         try {
             List<RelRecord> relations = new ArrayList<>();
             List<RelRecord> addressRelations = new ArrayList<>();
+            List<RelRecord> poiRelations = new ArrayList<>();
             List<RelRecord> adminBoundaryRelations = new ArrayList<>();
+            List<PlaceNode> placeNodes = new ArrayList<>();
             LongHashSet relationWayIds = new LongHashSet();
             LongHashSet restrictionViaNodes = new LongHashSet();
             LongDegreeTracker routableNodeDegree = new LongDegreeTracker();
@@ -346,15 +364,24 @@ public final class OsmInputReader {
                     if (tags.isEmpty()) {
                         return;
                     }
-                    if (finalOpts.collectMinimapFeatures) {
-                        String place = tags.get("place");
-                        Integer style = place != null ? PLACE_STYLES.get(place) : null;
-                        String label = selectName(tags, finalOpts.nameTag);
-                        if (style != null && !label.isEmpty()) {
-                            Point pt = GeoJsonRegion.GEOMETRY_FACTORY.createPoint(new Coordinate(latE5, lonE5));
-                            if (preparedClip == null || preparedClip.intersects(pt)) {
-                                dataset.minimapFeatures.add(new MinimapFeature(
-                                        "node/" + id, 'P', style, pt, label, "", selectedNameKey(tags, finalOpts.nameTag), ""));
+                    String place = tags.get("place");
+                    if (place != null) {
+                        String placeLabel = selectName(tags, finalOpts.nameTag);
+                        if (!placeLabel.isEmpty()) {
+                            Integer placeRank = PLACE_FALLBACK_RANKS.get(place);
+                            if (placeRank != null) {
+                                placeNodes.add(new PlaceNode(latE5, lonE5, placeLabel.trim(), placeRank));
+                            }
+                            if (finalOpts.collectMinimapFeatures) {
+                                Integer style = PLACE_STYLES.get(place);
+                                if (style != null) {
+                                    Point pt = GeoJsonRegion.GEOMETRY_FACTORY.createPoint(new Coordinate(latE5, lonE5));
+                                    if (preparedClip == null || preparedClip.intersects(pt)) {
+                                        dataset.minimapFeatures.add(new MinimapFeature(
+                                                "node/" + id, 'P', style, pt, placeLabel, "",
+                                                selectedNameKey(tags, finalOpts.nameTag), ""));
+                                    }
+                                }
                             }
                         }
                     }
@@ -389,7 +416,12 @@ public final class OsmInputReader {
                             || (finalOpts.collectAddressPoints
                                 && "multipolygon".equals(type)
                                 && tags.containsKey("addr:housenumber")
-                                && tags.containsKey("addr:street"))) {
+                                && tags.containsKey("addr:street"))
+                            || (finalOpts.collectPois
+                                && "multipolygon".equals(type)
+                                && isOsmPoi(tags)
+                                && tags.get("name") != null
+                                && !tags.get("name").isBlank())) {
                         boolean isMinimapRel = ("multipolygon".equals(type) && areaStyle(tags) != null)
                                 || ("waterway".equals(type) && "river".equals(tags.get("waterway")));
                         if (isMinimapRel) {
@@ -401,14 +433,21 @@ public final class OsmInputReader {
                                 && tags.containsKey("addr:street")) {
                             addressRelations.add(new RelRecord(id, tags, members));
                         }
+                        if (finalOpts.collectPois
+                                && "multipolygon".equals(type)
+                                && isOsmPoi(tags)
+                                && tags.get("name") != null
+                                && !tags.get("name").isBlank()) {
+                            poiRelations.add(new RelRecord(id, tags, members));
+                        }
                         for (RelMember m : members) {
                             if (m.type() == 'w') {
                                 relationWayIds.add(m.ref());
                             }
                         }
                     } else if (("boundary".equals(type) || "multipolygon".equals(type))
-                            && "administrative".equals(tags.get("boundary"))
-                            && "8".equals(tags.get("admin_level"))
+                            && (("administrative".equals(tags.get("boundary")) && "8".equals(tags.get("admin_level")))
+                                || "census".equals(tags.get("boundary")))
                             && tags.get("name") != null
                             && !tags.get("name").isBlank()) {
                         adminBoundaryRelations.add(new RelRecord(id, tags, members));
@@ -481,7 +520,8 @@ public final class OsmInputReader {
                     boolean minimapRoad,
                     boolean routingRoad,
                     boolean minimapRail,
-                    boolean wayAddr) {}
+                    boolean wayAddr,
+                    boolean wayPoi) {}
             List<KeptWay> keptBatch = new ArrayList<>(512);
             Runnable flushPass2Batch = () -> {
                 if (keptBatch.isEmpty()) {
@@ -512,6 +552,7 @@ public final class OsmInputReader {
                     boolean routingRoad = kw.routingRoad();
                     boolean minimapRail = kw.minimapRail();
                     boolean wayAddr = kw.wayAddr();
+                    boolean wayPoi = kw.wayPoi();
 
                     List<FixedPoint> pts = new ArrayList<>(nodeIds.length);
                     List<Long> keptIds = new ArrayList<>(nodeIds.length);
@@ -535,19 +576,22 @@ public final class OsmInputReader {
                     if (missingNode || pts.size() < 2) {
                         continue;
                     }
-                    if (wayAddr) {
-                        int vertexCount = (pts.size() > 2 && pts.get(0).equals(pts.get(pts.size() - 1)))
-                                ? pts.size() - 1
-                                : pts.size();
-                        long sumLat = 0, sumLon = 0;
-                        for (int i = 0; i < vertexCount; i++) {
-                            FixedPoint fp = pts.get(i);
-                            sumLat += fp.latE5();
-                            sumLon += fp.lonE5();
+                    if (wayAddr || wayPoi) {
+                        FixedPoint centroid = polygonOrLineCentroid(pts);
+                        if (wayAddr) {
+                            maybeAddAddressPoint(dataset, preparedClip, id, centroid.latE5(), centroid.lonE5(), tags, finalOpts);
                         }
-                        int cLat = (int) Math.round(sumLat / (double) vertexCount);
-                        int cLon = (int) Math.round(sumLon / (double) vertexCount);
-                        maybeAddAddressPoint(dataset, preparedClip, id, cLat, cLon, tags, finalOpts);
+                        if (wayPoi) {
+                            Point pt = GeoJsonRegion.GEOMETRY_FACTORY.createPoint(
+                                    new Coordinate(centroid.latE5(), centroid.lonE5()));
+                            if (preparedClip == null || preparedClip.intersects(pt)) {
+                                String poiName = collapseSpaces(tags.getOrDefault("name", ""));
+                                if (!poiName.isEmpty()) {
+                                    dataset.pois.add(new OsmPoiNode(
+                                            id, centroid.latE5(), centroid.lonE5(), poiName, tags));
+                                }
+                            }
+                        }
                     }
                     if (inRel) {
                         if (finalSpill != null) {
@@ -612,11 +656,13 @@ public final class OsmInputReader {
                         && ("rail".equals(rail) || "light_rail".equals(rail));
                 boolean wayAddr = finalOpts.collectAddressPoints
                         && tags.containsKey("addr:housenumber") && tags.containsKey("addr:street");
-                if (!inRel && !minimapRoad && !routingRoad && !minimapRail && aStyle == null && !wayAddr) {
+                boolean wayPoi = finalOpts.collectPois
+                        && isOsmPoi(tags) && tags.get("name") != null && !tags.get("name").isBlank();
+                if (!inRel && !minimapRoad && !routingRoad && !minimapRail && aStyle == null && !wayAddr && !wayPoi) {
                     return;
                 }
                 keptBatch.add(new KeptWay(id, nodeIds, tags, hw, aStyle, inRel,
-                        minimapRoad, routingRoad, minimapRail, wayAddr));
+                        minimapRoad, routingRoad, minimapRail, wayAddr, wayPoi));
                 if (keptBatch.size() >= 512) {
                     flushPass2Batch.run();
                 }
@@ -646,7 +692,26 @@ public final class OsmInputReader {
                 }
             }
             STRtree cityBoundaryIndex = buildAdminCityIndex(adminBoundaryRelations, polylineLookup);
+            STRtree placeIndex = buildPlaceIndex(placeNodes);
             dataset.cityBoundaryIndex = cityBoundaryIndex;
+            dataset.placeIndex = placeIndex;
+            placeNodes.clear();
+            if (!poiRelations.isEmpty()) {
+                for (RelRecord rel : poiRelations) {
+                    Geometry geom = assembleMultipolygon(rel, polylineLookup);
+                    if (geom == null || geom.isEmpty()) continue;
+                    Point centroid = geom.getCentroid();
+                    if (centroid == null || centroid.isEmpty()) continue;
+                    if (preparedClip != null && !preparedClip.intersects(centroid)) continue;
+                    String poiName = collapseSpaces(rel.tags().getOrDefault("name", ""));
+                    if (!poiName.isEmpty()) {
+                        int cLat = (int) Math.round(centroid.getX());
+                        int cLon = (int) Math.round(centroid.getY());
+                        dataset.pois.add(new OsmPoiNode(rel.id(), cLat, cLon, poiName, rel.tags()));
+                    }
+                }
+                poiRelations.clear();
+            }
             if (!addressRelations.isEmpty()) {
                 for (RelRecord rel : addressRelations) {
                     Geometry geom = assembleMultipolygon(rel, polylineLookup);
@@ -659,11 +724,11 @@ public final class OsmInputReader {
                 }
                 addressRelations.clear();
             }
-            if (spillStore == null && cityBoundaryIndex != null) {
+            if (spillStore == null && (cityBoundaryIndex != null || placeIndex != null)) {
                 for (int i = 0; i < dataset.addressPoints.size(); i++) {
                     OsmAddressPoint ap = dataset.addressPoints.get(i);
                     if (ap.city().isEmpty()) {
-                        String resolved = lookupCityName(cityBoundaryIndex, ap.latE5(), ap.lonE5());
+                        String resolved = lookupCityName(cityBoundaryIndex, placeIndex, ap.latE5(), ap.lonE5());
                         if (!resolved.isEmpty()) {
                             dataset.addressPoints.set(i, new OsmAddressPoint(
                                     ap.osmId(), ap.latE5(), ap.lonE5(), ap.houseNumber(),
@@ -688,7 +753,8 @@ public final class OsmInputReader {
                         RocksDbOsmSpillStore.RoutableWayRecord w = cursor.next();
                         appendRoadSegmentsForWay(
                                 dataset, nodeStore, w.id(), w.nodeIds(), w.points(), w.tags(),
-                                routableNodeDegree, restrictionViaNodes, wayRouteRefs, cityBoundaryIndex, finalOpts);
+                                routableNodeDegree, restrictionViaNodes, wayRouteRefs,
+                                cityBoundaryIndex, placeIndex, finalOpts);
                     }
                 }
                 routableNodeDegree.clear();
@@ -698,7 +764,7 @@ public final class OsmInputReader {
                 spillStore.flush();
             } else {
                 buildRoadSegments(dataset, nodeStore, routableWays, routableNodeDegree,
-                        restrictionViaNodes, wayRouteRefs, cityBoundaryIndex, finalOpts);
+                        restrictionViaNodes, wayRouteRefs, cityBoundaryIndex, placeIndex, finalOpts);
                 routableWays.clear();
                 routableNodeDegree.clear();
                 restrictionViaNodes.clear();
@@ -720,11 +786,12 @@ public final class OsmInputReader {
             LongHashSet restrictionViaNodes,
             LongRouteRefMap wayRouteRefs,
             STRtree cityBoundaryIndex,
+            STRtree placeIndex,
             Options opts) {
         for (RawRoutableWay w : routableWays) {
             appendRoadSegmentsForWay(
                     dataset, nodeStore, w.id(), w.nodeIds(), null, w.tags(),
-                    nodeDegree, restrictionViaNodes, wayRouteRefs, cityBoundaryIndex, opts);
+                    nodeDegree, restrictionViaNodes, wayRouteRefs, cityBoundaryIndex, placeIndex, opts);
         }
     }
 
@@ -739,6 +806,7 @@ public final class OsmInputReader {
             LongHashSet restrictionViaNodes,
             LongRouteRefMap wayRouteRefs,
             STRtree cityBoundaryIndex,
+            STRtree placeIndex,
             Options opts) {
         // Mark topological split indices: endpoints, degree >= 2 internal nodes,
         // turn-restriction via nodes, and midpoint splits for any closed loop / P-loop.
@@ -769,7 +837,7 @@ public final class OsmInputReader {
         boolean oneWayBwd = dirPlan.reverse();
         Integer parsedSpeed = RoutingSemantics.parseMaxSpeedKmh(tags.get("maxspeed"));
         int maxSpeed = parsedSpeed != null ? parsedSpeed : defaultSpeedKph(hw);
-        String name = selectName(tags, opts.nameTag);
+        String name = collapseSpaces(selectName(tags, opts.nameTag));
         String ref = tags.getOrDefault("ref", "");
         if (ref.isEmpty()) {
             String relRefs = wayRouteRefs.getJoined(wayId);
@@ -814,9 +882,9 @@ public final class OsmInputReader {
             pts = pruneCollinearRoadPoints(pts, 0.5);
             int lenM = Math.max(1, polylineLengthMetres(pts));
             String segCity = city;
-            if (segCity.isEmpty() && cityBoundaryIndex != null) {
+            if (segCity.isEmpty()) {
                 FixedPoint mid = pts.get(pts.size() / 2);
-                segCity = lookupCityName(cityBoundaryIndex, mid.latE5(), mid.lonE5());
+                segCity = lookupCityName(cityBoundaryIndex, placeIndex, mid.latE5(), mid.lonE5());
             }
             dataset.roadSegments.add(new OsmRoadSegment(
                     wayId, segOrdinal++, nids[s], nids[e], pts, lenM, hw, name, ref,
@@ -882,7 +950,7 @@ public final class OsmInputReader {
         if (country.isEmpty()) country = normalizeCountryCode(opts.defaultCountry);
         String postcode = normalizePostcodeList(firstNonEmpty(tags, "addr:postcode", "postal_code"), country);
         dataset.addressPoints.add(new OsmAddressPoint(
-                osmId, latE5, lonE5, num, street.trim(), city.trim(), state.trim(), postcode.trim(), country.trim()));
+                osmId, latE5, lonE5, num, collapseSpaces(street), collapseSpaces(city), state.trim(), postcode.trim(), country.trim()));
     }
 
     /** Normalizes a semicolon-delimited postcode tag for the target country (e.g. 5-digit US ZIPs). */
@@ -1128,7 +1196,7 @@ public final class OsmInputReader {
         }
     }
 
-    private record AdminCityEntry(String name, PreparedGeometry boundary, double area) {}
+    private record AdminCityEntry(String name, PointOnGeometryLocator locator, double area, int priority) {}
 
     private static STRtree buildAdminCityIndex(
             List<RelRecord> adminRelations,
@@ -1147,8 +1215,9 @@ public final class OsmInputReader {
             if (geom == null || geom.isEmpty()) {
                 continue;
             }
+            int priority = "census".equals(rel.tags().get("boundary")) ? 1 : 0;
             tree.insert(geom.getEnvelopeInternal(),
-                    new AdminCityEntry(name.trim(), PreparedGeometryFactory.prepare(geom), geom.getArea()));
+                    new AdminCityEntry(collapseSpaces(name), new IndexedPointInAreaLocator(geom), geom.getArea(), priority));
             count++;
         }
         if (count == 0) {
@@ -1158,19 +1227,98 @@ public final class OsmInputReader {
         return tree;
     }
 
+    private static STRtree buildPlaceIndex(List<PlaceNode> placeNodes) {
+        if (placeNodes.isEmpty()) {
+            return null;
+        }
+        STRtree tree = new STRtree();
+        for (PlaceNode pn : placeNodes) {
+            tree.insert(new Envelope(pn.latE5(), pn.latE5(), pn.lonE5(), pn.lonE5()), pn);
+        }
+        tree.build();
+        return tree;
+    }
+
     @SuppressWarnings("unchecked")
-    private static String lookupCityName(STRtree tree, int latE5, int lonE5) {
-        Point pt = GeoJsonRegion.GEOMETRY_FACTORY.createPoint(new Coordinate(latE5, lonE5));
-        List<AdminCityEntry> candidates = tree.query(new Envelope(latE5, latE5, lonE5, lonE5));
-        AdminCityEntry best = null;
-        for (AdminCityEntry entry : candidates) {
-            if (entry.boundary().covers(pt)) {
-                if (best == null || entry.area() < best.area()) {
-                    best = entry;
+    private static String lookupCityName(STRtree cityTree, STRtree placeTree, int latE5, int lonE5) {
+        if (cityTree != null) {
+            Coordinate coord = new Coordinate(latE5, lonE5);
+            List<AdminCityEntry> candidates = cityTree.query(new Envelope(latE5, latE5, lonE5, lonE5));
+            AdminCityEntry best = null;
+            for (AdminCityEntry entry : candidates) {
+                if (entry.locator().locate(coord) != Location.EXTERIOR) {
+                    if (best == null
+                            || entry.priority() < best.priority()
+                            || (entry.priority() == best.priority() && entry.area() < best.area())) {
+                        best = entry;
+                    }
                 }
             }
+            if (best != null) {
+                return best.name();
+            }
         }
-        return best != null ? best.name() : "";
+        if (placeTree != null) {
+            double cosLat = Math.cos(Math.toRadians(latE5 / 1e5));
+            int dLonWindow = (int) Math.ceil(PLACE_FALLBACK_MAX_DIST_E5 / Math.max(0.2, cosLat));
+            Envelope env = new Envelope(
+                    latE5 - PLACE_FALLBACK_MAX_DIST_E5, latE5 + PLACE_FALLBACK_MAX_DIST_E5,
+                    lonE5 - dLonWindow, lonE5 + dLonWindow);
+            List<PlaceNode> nearby = placeTree.query(env);
+            double bestDistSq = (double) PLACE_FALLBACK_MAX_DIST_E5 * PLACE_FALLBACK_MAX_DIST_E5;
+            PlaceNode bestPlace = null;
+            for (PlaceNode pn : nearby) {
+                double dLat = pn.latE5() - latE5;
+                double dLon = (pn.lonE5() - lonE5) * cosLat;
+                double distSq = dLat * dLat + dLon * dLon;
+                if (distSq < bestDistSq
+                        || (distSq == bestDistSq && bestPlace != null && pn.rank() < bestPlace.rank())) {
+                    bestDistSq = distSq;
+                    bestPlace = pn;
+                }
+            }
+            if (bestPlace != null) {
+                return bestPlace.name();
+            }
+        }
+        return "";
+    }
+
+    private static FixedPoint polygonOrLineCentroid(List<FixedPoint> pts) {
+        int vertexCount = (pts.size() > 2 && pts.get(0).equals(pts.get(pts.size() - 1)))
+                ? pts.size() - 1
+                : pts.size();
+        long sumLat = 0;
+        long sumLon = 0;
+        for (int i = 0; i < vertexCount; i++) {
+            FixedPoint fp = pts.get(i);
+            sumLat += fp.latE5();
+            sumLon += fp.lonE5();
+        }
+        return new FixedPoint(
+                (int) Math.round(sumLat / (double) vertexCount),
+                (int) Math.round(sumLon / (double) vertexCount));
+    }
+
+    public static String collapseSpaces(String s) {
+        if (s == null) return "";
+        String t = s.trim();
+        if (t.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder(t.length());
+        boolean prevSpace = false;
+        for (int i = 0; i < t.length(); i++) {
+            char c = t.charAt(i);
+            if (Character.isWhitespace(c)) {
+                if (!prevSpace) {
+                    sb.append(' ');
+                    prevSpace = true;
+                }
+            } else {
+                sb.append(c);
+                prevSpace = false;
+            }
+        }
+        return sb.toString();
     }
 
     private static Geometry assembleMultipolygon(

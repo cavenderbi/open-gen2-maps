@@ -768,6 +768,129 @@ class HierarchyContractionAndRangesTest {
                 "Cary", "NC", "Wake", "USA", "27513", List.of());
     }
 
+    @Test
+    void testBidirectionalBaseEdgesPreserveGroup1AndGroup2OnNonbase() throws Exception {
+        // Two-way primary + secondary corridor with residential spurs to force both
+        // promoted<->promoted and promoted<->base bidirectional level-0 edges.
+        List<OsmInputReader.OsmRoadSegment> segs = new ArrayList<>();
+        // Secondary chain: 1 <-> 2 <-> 3 <-> 4
+        for (int i = 1; i <= 3; i++) {
+            segs.add(makeSeg(100 + i, i, i + 1,
+                    35_78000, -78_80000 + (i - 1) * 500,
+                    35_78000, -78_80000 + i * 500,
+                    500, "secondary", "Secondary Rd", "", 65, false));
+        }
+        // Primary chain: 4 <-> 5 <-> 6 <-> 7
+        for (int i = 4; i <= 6; i++) {
+            segs.add(makeSeg(200 + i, i, i + 1,
+                    35_78000, -78_80000 + (i - 1) * 500,
+                    35_78000, -78_80000 + i * 500,
+                    500, "primary", "Primary Hwy", "NC 27", 75, false));
+        }
+        // Residential spurs from promoted nodes 1, 4, 7 -> unpromoted base nodes 1001..1003
+        segs.add(makeSeg(301, 1, 1001, 35_78000, -78_80000, 35_78400, -78_80000, 400, "residential", "Spur 1", "", 40, false));
+        segs.add(makeSeg(302, 4, 1002, 35_78000, -78_80000 + 3 * 500, 35_78400, -78_80000 + 3 * 500, 400, "residential", "Spur 2", "", 40, false));
+        segs.add(makeSeg(303, 1003, 7, 35_78400, -78_80000 + 6 * 500, 35_78000, -78_80000 + 6 * 500, 400, "residential", "Spur 3", "", 40, false));
+
+        LmoreShapesAndIndexBuilder.BuiltLmoreDataset ds =
+                LmoreShapesAndIndexBuilder.build(segs, List.of(), List.of(), RegionProfile.NAUC, true);
+
+        LmoreSecondIndex secIdx = new LmoreSecondIndex(new ByteBufferKaitaiStream(ds.secondIndexBinary()));
+        secIdx._read();
+        Map<Integer, LmoreDataShard> shards = new HashMap<>();
+        Map<Integer, Integer> fams = new HashMap<>();
+        for (int recId = 0; recId < secIdx.records().size(); recId++) {
+            LmoreSecondIndex.IndexRecord rec = secIdx.records().get(recId);
+            int fam = rec.family();
+            byte[] bin = (fam == 0) ? ds.dataBinary0() : ds.nonbaseDataBinaries().get(fam - 1);
+            byte[] slice = Arrays.copyOfRange(bin, (int) rec.dataOffset(), (int) (rec.dataOffset() + rec.dataLength()));
+            LmoreDataShard shard = new LmoreDataShard(new ByteBufferKaitaiStream(slice), fam != 0);
+            shard._read();
+            shard._fetchInstances();
+            shards.put(recId, shard);
+            fams.put(recId, fam);
+        }
+
+        int g1Uncomp = 0;
+        int g2Uncomp = 0;
+        int incChecked = 0;
+        for (int recId = 0; recId < secIdx.records().size(); recId++) {
+            if (fams.get(recId) == 0) continue;
+            LmoreDataShard shard = shards.get(recId);
+            for (LmoreDataShard.SubrecordSlice sub : shard.subrecords()) {
+                LmoreDataShard.NodeRecord node = sub.node();
+                int g1 = node.nonbaseHdr().b2();
+                int g2 = node.nonbaseHdr().b3();
+                assertEquals(g1 + g2, node.ownedBodies().size());
+                for (int i = 0; i < node.ownedBodies().size(); i++) {
+                    if (!node.ownedBodies().get(i).isCompressed()) {
+                        if (i < g1) g1Uncomp++;
+                        else g2Uncomp++;
+                    }
+                }
+                for (LmoreDataShard.IncidentRef ir : node.incidentRefs()) {
+                    int ownerRec = recId + (ir.hasRecordDelta() ? (int) ir.recordDelta().value() : 0);
+                    LmoreDataShard ownerShard = shards.get(ownerRec);
+                    assertNotNull(ownerShard, "Missing owner shard rec=" + ownerRec);
+                    int ownerSel = ir.targetSelector();
+                    assertTrue(ownerSel >= 0 && ownerSel < ownerShard.subrecords().size());
+                    LmoreDataShard.NodeRecord ownerNode = ownerShard.subrecords().get(ownerSel).node();
+                    assertTrue(ir.ordinal() >= 0 && ir.ordinal() < ownerNode.ownedBodies().size(),
+                            "Invalid incident ordinal " + ir.ordinal() + " at ownerRec=" + ownerRec);
+                    incChecked++;
+                }
+            }
+        }
+        assertTrue(g1Uncomp > 0 && g2Uncomp > 0, "Expected both G1 and G2 uncompressed base edges on nonbase, got " + g1Uncomp + "/" + g2Uncomp);
+        assertEquals(g1Uncomp, g2Uncomp, "Two-way corridor must emit symmetric G1 and G2 uncompressed base edges");
+        assertTrue(incChecked > 0);
+    }
+
+    @Test
+    void testTwoWayDeg4GridContractsBeyondLevel2() throws Exception {
+        // A 5x5 two-way arterial grid has interior deg==4 nodes (pairCount==12),
+        // which previously stalled contraction at level 2.
+        List<OsmInputReader.OsmRoadSegment> segs = new ArrayList<>();
+        long wid = 1000L;
+        int rows = 5;
+        int cols = 5;
+        for (int r = 0; r < rows; r++) {
+            for (int c = 0; c < cols; c++) {
+                long u = r * cols + c + 1;
+                int latU = 35_78000 + r * 500;
+                int lonU = -78_80000 + c * 500;
+                if (c + 1 < cols) {
+                    long v = r * cols + (c + 1) + 1;
+                    segs.add(makeSeg(wid++, u, v, latU, lonU, latU, lonU + 500,
+                            500, "primary", "Grid E-W " + r, "NC 54", 75, false));
+                }
+                if (r + 1 < rows) {
+                    long v = (r + 1) * cols + c + 1;
+                    segs.add(makeSeg(wid++, u, v, latU, lonU, latU + 500, lonU,
+                            500, "primary", "Grid N-S " + c, "NC 55", 75, false));
+                }
+            }
+        }
+        LmoreShapesAndIndexBuilder.BuiltLmoreDataset ds =
+                LmoreShapesAndIndexBuilder.build(segs, List.of(), List.of(), RegionProfile.NAUC, true);
+
+        assertTrue(ds.nonbaseDataBinaries().size() >= 3,
+                "Expected CH contraction to reach at least level 3, got " + ds.nonbaseDataBinaries().size());
+        assertTrue(ds.nonbaseDataBinaries().get(2).length > 0, "Expected non-empty data.binary3");
+
+        LmoreSecondIndex secIdx = new LmoreSecondIndex(new ByteBufferKaitaiStream(ds.secondIndexBinary()));
+        secIdx._read();
+        for (int recId = 0; recId < secIdx.records().size(); recId++) {
+            LmoreSecondIndex.IndexRecord rec = secIdx.records().get(recId);
+            int fam = rec.family();
+            byte[] bin = (fam == 0) ? ds.dataBinary0() : ds.nonbaseDataBinaries().get(fam - 1);
+            byte[] slice = Arrays.copyOfRange(bin, (int) rec.dataOffset(), (int) (rec.dataOffset() + rec.dataLength()));
+            LmoreDataShard shard = new LmoreDataShard(new ByteBufferKaitaiStream(slice), fam != 0);
+            shard._read();
+            shard._fetchInstances();
+        }
+    }
+
     private static OsmInputReader.OsmRoadSegment makeSegWithHouses(
             long wayId, long startId, long endId,
             int lat1, int lon1, int lat2, int lon2,

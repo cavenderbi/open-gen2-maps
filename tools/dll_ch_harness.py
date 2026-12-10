@@ -154,9 +154,9 @@ class DllChHarness:
         self.ext_handlers[0x400F69B4] = self._stub_fixdfsi
         self.ext_handlers[0x400F6974] = self._stub_floatsidf
         self.ext_handlers[0x400F6E98] = self._stub_ltdf2
-        self.ext_handlers[0x400F6EE8] = self._stub_ledf2
+        self.ext_handlers[0x400F6EE8] = self._stub_gedf2
         self.ext_handlers[0x400F6E2C] = self._stub_gtdf2
-        self.ext_handlers[0x400F6E70] = self._stub_gedf2
+        self.ext_handlers[0x400F6E70] = self._stub_ledf2
         self.ext_handlers[0x400F6984] = lambda: self.uc.reg_write(
             UC_ARM_REG_R0, struct.unpack("<I", struct.pack("<f", float(self.uc.reg_read(UC_ARM_REG_R0))))[0]
         )
@@ -193,8 +193,8 @@ class DllChHarness:
         self.ext_handlers[0x43FC8F2C] = self._stub_str_init
         self.ext_handlers[0x43F850A4] = self._stub_str_init
         self.ext_handlers[0x43F84818] = lambda: self.uc.reg_write(UC_ARM_REG_R0, self.malloc(64))
-        self.ext_handlers[0x43F0CF00] = self._stub_rb_lrotate
-        self.ext_handlers[0x43F0E4CC] = self._stub_rb_rrotate
+        self.ext_handlers[0x43F0CF00] = self._stub_rb_rrotate
+        self.ext_handlers[0x43F0E4CC] = self._stub_rb_lrotate
         self.ext_handlers[0x43F7234C] = self._stub_map_find_miss
         self.ext_handlers[0x43EE06E4] = lambda: None
 
@@ -855,6 +855,58 @@ class DllChHarness:
         return self.uc.reg_read(UC_ARM_REG_R0)
 
 
+def _decode_cell_center_e5(card_dir: str, rec_id: int) -> tuple[int, int, int, int, int]:
+    """Return (lat_e5, lon_e5, fam, data_off, data_len) for a second_index record."""
+    sec_path = os.path.join(card_dir, "Data", "lmore_data", "second_index.binary")
+    with open(sec_path, "rb") as f:
+        f.seek(rec_id * 32)
+        rec = f.read(32)
+    if len(rec) < 32:
+        raise ValueError(f"Record {rec_id} out of range in {sec_path}")
+    klo, khi, data_off, data_len = struct.unpack("<4I", rec[:16])
+    fam = (khi >> 26) & 0xF
+    depth = klo & 0x3F
+    combined = ((khi & 0x03FFFFFF) << 32) | klo
+    bound = 20_037_508
+    earth_r = 6_378_137.0
+    la0, la1, lo0, lo1 = -bound, bound, -bound, bound
+    sh = 56
+    for _ in range(depth):
+        q = (combined >> sh) & 3
+        ml = (la0 + la1) // 2
+        mn = (lo0 + lo1) // 2
+        if q & 2:
+            la0 = ml
+        else:
+            la1 = ml
+        if q & 1:
+            lo0 = mn
+        else:
+            lo1 = mn
+        sh -= 2
+    lat = (math.degrees(2.0 * math.atan(math.exp(la0 / earth_r)) - math.pi / 2.0)
+           + math.degrees(2.0 * math.atan(math.exp(la1 / earth_r)) - math.pi / 2.0)) / 2.0
+    lon = (math.degrees(lo0 / earth_r) + math.degrees(lo1 / earth_r)) / 2.0
+    return int(round(lat * 1e5)), int(round(lon * 1e5)), fam, data_off, data_len
+
+
+def _check_base_node0_edges(card_dir: str, rec_id: int, data_off: int, data_len: int) -> int:
+    """Return node 0's total_edges in data.binary0 for rec_id."""
+    if data_len < 7:
+        return 0
+    d0_path = os.path.join(card_dir, "Data", "lmore_data", "data.binary0")
+    with open(d0_path, "rb") as f:
+        f.seek(data_off)
+        hdr = f.read(min(data_len, 1024))
+    cnt = hdr[0] or 256
+    ca, cb = hdr[1], hdr[2]
+    cc = cnt - ca - cb
+    te = 4 + ca + 2 * cb + 3 * cc
+    if te + 3 > len(hdr):
+        return 0
+    return (hdr[te + 2] >> 4) & 0xF
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Standalone Unicorn ARM DLL harness for NavMapPluginMyGlobal.bin")
     default_bin = "/tmp/NavMapPluginMyGlobal_merged.bin" if os.path.exists("/tmp/NavMapPluginMyGlobal_merged.bin") else "/tmp/NavMapPluginMyGlobal.bin"
@@ -866,8 +918,20 @@ def main() -> int:
     ap.add_argument("--trace-ext", action="store_true")
     args = ap.parse_args()
 
+    s_lat_e5, s_lon_e5, s_fam, s_off, s_len = _decode_cell_center_e5(args.card, args.start)
+    e_lat_e5, e_lon_e5, e_fam, e_off, e_len = _decode_cell_center_e5(args.card, args.end)
+    for role, rec_id, fam, off, ln in (("start", args.start, s_fam, s_off, s_len), ("end", args.end, e_fam, e_off, e_len)):
+        if fam != 0 or ln == 0:
+            print(f"ERROR: {role} rec={rec_id} is not a non-empty base cell (fam={fam}, len={ln})", file=sys.stderr)
+            return 2
+        n0_edges = _check_base_node0_edges(args.card, rec_id, off, ln)
+        if n0_edges == 0:
+            print(f"ERROR: {role} rec={rec_id} node 0 has total_edges=0; choose a connected cell", file=sys.stderr)
+            return 2
+
     h = DllChHarness(args.bin, args.card, trace_ext=args.trace_ext)
     h.ext_handlers[0x400F9000] = lambda: h.uc.reg_write(UC_ARM_REG_R0, 1)
+    h.ext_handlers[0x400F9010] = lambda: (h.uc.reg_write(UC_ARM_REG_R0, 0), h.uc.reg_write(UC_ARM_REG_R1, 0))
     lmore_obj = h.malloc(0x4000)
     h.uc.mem_write(lmore_obj, b"\x00" * 0x4000)
     lmore_path = os.path.join(args.card, "Data", "lmore_data") + "/"
@@ -891,32 +955,41 @@ def main() -> int:
     h.write_u32(ch + 600 + 4, 0x3F000000)
     h.uc.mem_write(ch + 204 + 57, b"\x01")
     h.uc.mem_write(ch + 580 + 57, b"\x01")
-    h.call(0x4429206C, [ch + 204])
-    h.call(0x4429206C, [ch + 580])
-    h.write_u32(ch + 204 + 104, ch + 580)
-    h.write_u32(ch + 580 + 104, ch + 204)
-    h.write_u32(ch + 1296, 0x400F9000)
+    h.call(0x442802A4, [ch], max_insns=50_000_000)
+    h.write_u32(ch + 0x510, 0x400F9000)
+    h.write_u32(ch + 0x51C, 0x400F9010)
 
     c1 = h.malloc(96)
     h.uc.mem_write(c1, b"\x00" * 96)
     h.write_u32(c1 + 0, args.start)
     h.write_u32(c1 + 8, args.start)
+    h.write_u32(c1 + 0x4C, s_lon_e5 & 0xFFFFFFFF)
+    h.write_u32(c1 + 0x50, s_lat_e5 & 0xFFFFFFFF)
 
     c2 = h.malloc(96)
     h.uc.mem_write(c2, b"\x00" * 96)
     h.write_u32(c2 + 0, args.end)
     h.write_u32(c2 + 8, args.end)
+    h.write_u32(c2 + 0x4C, e_lon_e5 & 0xFFFFFFFF)
+    h.write_u32(c2 + 0x50, e_lat_e5 & 0xFFFFFFFF)
 
     pops = [0] * 6
+    fwd_pops = [0] * 6
+    bwd_pops = [0] * 6
     climbs = [0] * 6
     prunes = [0] * 6
 
     def on_expand(uc, a, s, u):
-        lvl = uc.reg_read(UC_ARM_REG_R0 + 0)
         r0 = uc.reg_read(UC_ARM_REG_R0)
+        r1 = uc.reg_read(UC_ARM_REG_R1)
         lvl = int.from_bytes(bytes(uc.mem_read(r0 + 32, 4)), "little", signed=True)
+        is_bwd = h.read_u32(r1 + 0x5C)
         if 0 <= lvl < 6:
             pops[lvl] += 1
+            if is_bwd:
+                bwd_pops[lvl] += 1
+            else:
+                fwd_pops[lvl] += 1
 
     def on_climb(uc, a, s, u):
         lvl = uc.reg_read(UC_ARM_REG_R0)
@@ -948,9 +1021,11 @@ def main() -> int:
 
     r_rc = h.call(0x442841D4, [ch, c1, 1, c2, 1, 0], max_insns=args.max_insns)
     r_pc = h.uc.reg_read(UC_ARM_REG_PC)
+    best = struct.unpack("<d", bytes(h.uc.mem_read(ch + 0x48, 8)))[0]
     print(
-        f"route_ch({args.start} -> {args.end}) rc=0x{r_rc:08x} pc=0x{r_pc:08x} "
-        f"pops={tuple(pops)} climbs={tuple(climbs)} prunes={tuple(prunes)} unknown_ext={len(h.unknown_ext_seen)}"
+        f"route_ch({args.start} -> {args.end}) rc=0x{r_rc:08x} pc=0x{r_pc:08x} best={best:.1f} "
+        f"pops={tuple(pops)} fwd_pops={tuple(fwd_pops)} bwd_pops={tuple(bwd_pops)} "
+        f"climbs={tuple(climbs)} prunes={tuple(prunes)} unknown_ext={len(h.unknown_ext_seen)}"
     )
     return 0
 

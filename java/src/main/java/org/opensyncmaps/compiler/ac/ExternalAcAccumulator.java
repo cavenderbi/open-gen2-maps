@@ -439,11 +439,16 @@ public final class ExternalAcAccumulator implements AutoCloseable {
 
             if (addrSeq > 0) {
                 Map<String, StreetAccum> upperLookup = new HashMap<>(streetMap.size() * 2);
+                Map<String, StreetAccum> canonicalLookup = new HashMap<>(streetMap.size() * 2);
                 for (Map.Entry<String, StreetAccum> e : streetMap.entrySet()) {
                     upperLookup.putIfAbsent(e.getKey().toUpperCase(Locale.ROOT), e.getValue());
+                    String canon = canonicalStreetKey(e.getKey());
+                    if (!canon.isEmpty()) {
+                        canonicalLookup.putIfAbsent(canon, e.getValue());
+                    }
                 }
                 attachCityHouses(
-                        effCountry, effState, cityName, streetMap, upperLookup,
+                        effCountry, effState, cityName, streetMap, upperLookup, canonicalLookup,
                         cityZips.computeIfAbsent(cityName, k -> new TreeSet<>()),
                         totalHousePointsOut);
             }
@@ -490,6 +495,7 @@ public final class ExternalAcAccumulator implements AutoCloseable {
             String city,
             Map<String, StreetAccum> exactMap,
             Map<String, StreetAccum> upperLookup,
+            Map<String, StreetAccum> canonicalLookup,
             Set<String> cityZipSet,
             int[] totalHousePointsOut) {
         byte[] prefix = encodeCityPrefix(
@@ -522,6 +528,9 @@ public final class ExternalAcAccumulator implements AutoCloseable {
                 StreetAccum target = exactMap.get(rawStreet);
                 if (target == null) {
                     target = upperLookup.get(streetUpper);
+                }
+                if (target == null) {
+                    target = canonicalLookup.get(canonicalStreetKey(rawStreet));
                 }
                 if (target != null) {
                     target.houses.add(new AcBinBuilder.HousePointSpec(houseNum, lonE5, latE5));
@@ -615,11 +624,50 @@ public final class ExternalAcAccumulator implements AutoCloseable {
 
     private record RawStatePair(String rawCountry, String rawState) {}
 
+    private static final Map<String, String> STREET_TOKEN_ABBREVS = Map.ofEntries(
+            Map.entry("NORTH", "N"),
+            Map.entry("SOUTH", "S"),
+            Map.entry("EAST", "E"),
+            Map.entry("WEST", "W"),
+            Map.entry("NORTHEAST", "NE"),
+            Map.entry("NORTHWEST", "NW"),
+            Map.entry("SOUTHEAST", "SE"),
+            Map.entry("SOUTHWEST", "SW"),
+            Map.entry("STREET", "ST"),
+            Map.entry("ROAD", "RD"),
+            Map.entry("AVENUE", "AVE"),
+            Map.entry("BOULEVARD", "BLVD"),
+            Map.entry("DRIVE", "DR"),
+            Map.entry("LANE", "LN"),
+            Map.entry("COURT", "CT"),
+            Map.entry("CIRCLE", "CIR"),
+            Map.entry("PLACE", "PL"),
+            Map.entry("PARKWAY", "PKWY"),
+            Map.entry("HIGHWAY", "HWY"),
+            Map.entry("TRAIL", "TRL"),
+            Map.entry("TERRACE", "TER"));
+
+    /** Normalizes street names for fuzzy house-point matching (collapses whitespace, strips punctuation, standardizes directionals/suffixes). */
+    public static String canonicalStreetKey(String raw) {
+        if (raw == null) return "";
+        String cleaned = OsmInputReader.collapseSpaces(raw).toUpperCase(Locale.ROOT);
+        if (cleaned.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder(cleaned.length());
+        for (String tok : cleaned.split(" ")) {
+            String stripped = tok.replace(".", "").replace(",", "");
+            if (stripped.isEmpty()) continue;
+            if (sb.length() > 0) sb.append(' ');
+            sb.append(STREET_TOKEN_ABBREVS.getOrDefault(stripped, stripped));
+        }
+        return sb.toString();
+    }
+
     private static String cleanKeyPart(String s) {
         if (s == null || s.isEmpty()) {
             return "";
         }
-        return s.indexOf('\0') >= 0 ? s.replace('\0', ' ') : s;
+        String noNull = s.indexOf('\0') >= 0 ? s.replace('\0', ' ') : s;
+        return OsmInputReader.collapseSpaces(noNull);
     }
 
     private static byte[] encodeSegmentKey(String country, String state, String city, String street, long seq) {

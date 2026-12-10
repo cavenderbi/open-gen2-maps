@@ -1189,6 +1189,17 @@ public final class LmoreShapesAndIndexBuilder {
             }
             return -1;
         }
+
+        int findIncOrdForDir(int edgeId, boolean wantOutgoing) {
+            List<NonbaseIncEntry> list = wantOutgoing ? outgoing : incoming;
+            for (int i = 0; i < list.size(); i++) {
+                NonbaseIncEntry ie = list.get(i);
+                if (ie.edge.id == edgeId) {
+                    return ie.listIndex;
+                }
+            }
+            return -1;
+        }
     }
 
     private LmoreShapesAndIndexBuilder() {}
@@ -2217,11 +2228,17 @@ public final class LmoreShapesAndIndexBuilder {
                 if (pairCount == 0) {
                     continue;
                 }
-                if (deg == 2 && inDeg <= 4 && outDeg <= 4) {
+                if (deg == 2 && inDeg <= (nextLvl >= 3 ? 6 : 4) && outDeg <= (nextLvl >= 3 ? 6 : 4)) {
                     deg2Candidates.add(a);
-                } else if (deg == 3 && pairCount <= (inDeg + outDeg)) {
+                } else if (deg == 3 && pairCount <= (nextLvl >= 3 ? 9 : (inDeg + outDeg))) {
                     deg3Candidates.add(a);
-                } else if (deg == 4 && nextLvl >= 2 && pairCount <= (inDeg + outDeg)) {
+                } else if (deg == 4 && nextLvl >= 2 && pairCount <= (nextLvl >= 3 ? 14 : (inDeg + outDeg))) {
+                    deg3Candidates.add(a);
+                } else if (deg == 5 && nextLvl >= 4 && pairCount <= 20) {
+                    deg3Candidates.add(a);
+                } else if (deg == 6 && nextLvl >= 5 && pairCount <= 30) {
+                    deg3Candidates.add(a);
+                } else if (deg == 7 && nextLvl >= 5 && pairCount <= 42) {
                     deg3Candidates.add(a);
                 }
             }
@@ -2589,21 +2606,62 @@ public final class LmoreShapesAndIndexBuilder {
         int v = e.endNodeIdx;
         int fu = nodeFamily[u];
         int fv = nodeFamily[v];
-        if (fu <= fv) {
-            boolean out = (e.level > 0) || (baseDirFlags & 1) != 0;
-            if (fu > 0) {
-                ensureOwnedCopy(plan.getPlan(fu, u), e, true, out, fv);
+        if (e.level > 0) {
+            if (fu <= fv) {
+                if (fu > 0) {
+                    ensureOwnedCopy(plan.getPlan(fu, u), e, true, true, fv);
+                }
+                if (fv > 0) {
+                    ensureIncidentRef(plan.getPlan(fv, v), e, fu, u, false);
+                }
+            } else {
+                if (fv > 0) {
+                    ensureOwnedCopy(plan.getPlan(fv, v), e, false, false, fu);
+                }
+                if (fu > 0) {
+                    ensureIncidentRef(plan.getPlan(fu, u), e, fv, v, true);
+                }
             }
-            if (fv > 0) {
-                ensureIncidentRef(plan.getPlan(fv, v), e, fu, u, !out);
+            return;
+        }
+
+        // Base edge (level 0): u = startNodeIdx owns the edge in data.binary0,
+        // and baseDirFlags bit 0 = u->v (forward), bit 1 = v->u (reverse).
+        boolean hasFwd = (baseDirFlags & 1) != 0;
+        boolean hasRev = (baseDirFlags & 2) != 0;
+        if (fv == 0) {
+            if (fu > 0) {
+                if (hasFwd) {
+                    ensureOwnedCopy(plan.getPlan(fu, u), e, true, true, 0);
+                }
+                if (hasRev) {
+                    ensureOwnedCopy(plan.getPlan(fu, u), e, true, false, 0);
+                }
+            }
+        } else if (fu == 0) {
+            if (hasFwd) {
+                ensureIncidentRef(plan.getPlan(fv, v), e, 0, u, false);
+            }
+            if (hasRev) {
+                ensureIncidentRef(plan.getPlan(fv, v), e, 0, u, true);
+            }
+        } else if (fu <= fv) {
+            if (hasFwd) {
+                ensureOwnedCopy(plan.getPlan(fu, u), e, true, true, fv);
+                ensureIncidentRef(plan.getPlan(fv, v), e, fu, u, false);
+            }
+            if (hasRev) {
+                ensureOwnedCopy(plan.getPlan(fu, u), e, true, false, fv);
+                ensureIncidentRef(plan.getPlan(fv, v), e, fu, u, true);
             }
         } else {
-            boolean out = (e.level == 0) && (baseDirFlags & 1) == 0;
-            if (fv > 0) {
-                ensureOwnedCopy(plan.getPlan(fv, v), e, false, out, fu);
+            if (hasFwd) {
+                ensureOwnedCopy(plan.getPlan(fv, v), e, false, false, fu);
+                ensureIncidentRef(plan.getPlan(fu, u), e, fv, v, true);
             }
-            if (fu > 0) {
-                ensureIncidentRef(plan.getPlan(fu, u), e, fv, v, !out);
+            if (hasRev) {
+                ensureOwnedCopy(plan.getPlan(fv, v), e, false, true, fu);
+                ensureIncidentRef(plan.getPlan(fu, u), e, fv, v, false);
             }
         }
     }
@@ -3050,8 +3108,13 @@ public final class LmoreShapesAndIndexBuilder {
                                     e.lengthMetres, attrPrefix, f, lenExtOff, tails);
                             bodies.add(body);
                             flags.add(oe.contextFlag);
-                            maxBaseOutM = Math.max(maxBaseOutM, e.lengthMetres);
-                            maxOutByLevel[0] = Math.max(maxOutByLevel[0], e.lengthMetres);
+                            if (oe.isOutgoing) {
+                                maxBaseOutM = Math.max(maxBaseOutM, e.lengthMetres);
+                                maxOutByLevel[0] = Math.max(maxOutByLevel[0], e.lengthMetres);
+                            } else {
+                                maxBaseInM = Math.max(maxBaseInM, e.lengthMetres);
+                                maxInByLevel[0] = Math.max(maxInByLevel[0], e.lengthMetres);
+                            }
                         } else {
                             long relOff = relOffsets.get(ownedStreamIndex.get((np.localOrd << 16) | oi));
                             int localWeightIdx = (int) (allWeights.size() - weightStart);
@@ -3069,7 +3132,11 @@ public final class LmoreShapesAndIndexBuilder {
                             flags.add(oe.contextFlag);
 
                             int cappedLvl = Math.min(f, e.level);
-                            maxOutByLevel[cappedLvl] = Math.max(maxOutByLevel[cappedLvl], e.lengthMetres);
+                            if (oe.isOutgoing) {
+                                maxOutByLevel[cappedLvl] = Math.max(maxOutByLevel[cappedLvl], e.lengthMetres);
+                            } else {
+                                maxInByLevel[cappedLvl] = Math.max(maxInByLevel[cappedLvl], e.lengthMetres);
+                            }
 
                             if (e.level == f) {
                                 for (int bei : e.baseEdgeOrder) {
@@ -3093,7 +3160,11 @@ public final class LmoreShapesAndIndexBuilder {
                     for (NonbaseIncEntry ie : np.outgoing) {
                         incSpecs.add(toIncidentRefSpec(ie, cell.recordIdx, plan,
                                 baseNodeRecIdx, baseNodeLocalOrd, baseEdgeOwnedOrd));
-                        maxBaseOutM = Math.max(maxBaseOutM, ie.edge.lengthMetres);
+                        int lvl = Math.min(f, ie.edge.level);
+                        maxOutByLevel[lvl] = Math.max(maxOutByLevel[lvl], ie.edge.lengthMetres);
+                        if (ie.edge.level == 0) {
+                            maxBaseOutM = Math.max(maxBaseOutM, ie.edge.lengthMetres);
+                        }
                     }
                     for (NonbaseIncEntry ie : np.incoming) {
                         incSpecs.add(toIncidentRefSpec(ie, cell.recordIdx, plan,
@@ -3238,9 +3309,13 @@ public final class LmoreShapesAndIndexBuilder {
                 }
             } else {
                 NonbaseNodePlan np = (stepPos == 0) ? startPlan : plan.getPlan(curFam, curNode);
-                int ord = np.findOwnedOrd(stEdge.id, fwd);
+                int ord = (stEdge.level == 0)
+                        ? np.findOwnedOrdForInc(stEdge.id, traverseForward)
+                        : np.findOwnedOrd(stEdge.id, fwd);
                 if (ord < 0) {
-                    ord = np.findIncOrd(stEdge.id);
+                    ord = (stEdge.level == 0)
+                            ? np.findIncOrdForDir(stEdge.id, traverseForward)
+                            : np.findIncOrd(stEdge.id);
                 }
                 if (ord < 0) {
                     throw new IllegalStateException("Unresolved step ordinal at fam=" + curFam
