@@ -19,6 +19,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -36,7 +37,7 @@ constexpr std::size_t kMaxPhraseDictTokens = 65000;
 constexpr std::size_t kMaxInvertedBatchKeys = 512;
 constexpr std::size_t kIoChunkBytes = 64 * 1024;
 constexpr std::uint32_t kRootCategoryId = 65535u;
-constexpr int kFallbackCategoryId = 153;
+constexpr int kFallbackCategoryId = 142;
 constexpr double kAngleScale = 0x1.2bd8646c1beeep-27;
 constexpr std::int64_t kRevolution = 360000000LL;
 constexpr const char* kEmptyMd5 = "d41d8cd98f00b204e9800998ecf8427e";
@@ -313,253 +314,160 @@ struct CategoryDef {
 
 const std::vector<CategoryDef>& standard_categories() {
     static const std::vector<CategoryDef> cats = {
-        {1, 25, "Restaurant"},
-        {2, 25, "Internet Cafe"},
-        {3, 25, "Arts Centre"},
-        {4, 25, "Post Box"},
-        {5, 25, "Pub"},
-        {6, 25, "Bar"},
-        {7, 25, "Bbq"},
-        {8, 25, "Bench"},
-        {9, 25, "Bicycle Parking"},
-        {10, 25, "Bicycle Repair Station"},
-        {11, 25, "Biergarten"},
-        {12, 25, "Boat Rental"},
-        {13, 25, "Bureau De Change"},
-        {14, 25, "Deli"},
-        {15, 25, "Public Bookcase"},
-        {16, 25, "Public Transport Tickets"},
-        {17, 25, "Fast Food"},
-        {18, 25, "Recycling"},
-        {19, 25, "Rental Bicycle"},
-        {20, 25, "Waste Basket"},
-        {21, 25, "Art"},
-        {22, 25, "Dentist"},
-        {23, 25, "Bag"},
-        {24, 25, "Drinking Water"},
-        {25, 25, "Emergency Phone"},
-        {26, 25, "Entrance"},
-        {27, 25, "Excrement Bags"},
-        {28, 25, "Bed"},
-        {29, 25, "Bookmaker"},
-        {30, 25, "Firestation"},
-        {31, 25, "Fountain"},
-        {32, 25, "Advertising Column"},
-        {33, 25, "Helipad"},
-        {34, 25, "Butcher"},
-        {35, 25, "Hunting Stand"},
-        {36, 25, "Ice Cream"},
-        {37, 25, "Seafood"},
-        {38, 25, "Chemist"},
-        {39, 25, "Motorcycle Parking"},
-        {40, 25, "Clothes"},
-        {41, 25, "Parcel Locker"},
-        {42, 25, "Coffee"},
-        {43, 25, "Parking Entrance Multistorey"},
-        {44, 25, "Parking Entrance Underground"},
-        {45, 25, "Parking Subtle"},
-        {46, 25, "Parking Tickets"},
-        {47, 25, "Fabric"},
-        {48, 25, "Cafe"},
-        {49, 25, "Convenience"},
-        {50, 25, "Supermarket"},
-        {51, 25, "Florist"},
-        {52, 25, "Prison"},
-        {53, 25, "Alcohol"},
-        {54, 25, "Public Bath"},
-        {55, 25, "Car Parts"},
-        {56, 25, "Taxi"},
-        {57, 25, "Car"},
-        {58, 25, "Bus Stop"},
-        {59, 25, "Car Wash"},
-        {60, 25, "Fuel"},
-        {61, 25, "Shelter"},
-        {62, 25, "Shower"},
-        {63, 25, "Social Facility"},
-        {64, 25, "Greengrocer"},
-        {65, 25, "Telephone"},
-        {66, 25, "Hearing Aids"},
-        {67, 25, "Toilets"},
-        {68, 25, "Marketplace"},
-        {69, 25, "Vehicle Inspection"},
-        {70, 25, "Veterinary"},
-        {71, 25, "Parking"},
-        {72, 25, "Waste Disposal"},
-        {73, 25, "Rental Car"},
-        {74, 25, "Water Park"},
-        {75, 25, "Car Repair"},
-        {76, 25, "Bakery"},
-        {77, 50, "Hotel"},
-        {78, 25, "Monument"},
-        {79, 25, "Beverages"},
-        {80, 25, "Bicycle"},
-        {81, 50, "Aerodrome"},
-        {82, 25, "Bus Station"},
-        {83, 25, "Mobile Phone"},
-        {84, 50, "Ferry"},
-        {85, 25, "Motorcycle"},
-        {86, 25, "Motorcycle Repair"},
-        {87, 25, "Charity"},
-        {88, 50, "Caravan Park"},
-        {89, 50, "Viewpoint"},
-        {90, 50, "Office"},
-        {91, 25, "Music"},
-        {92, 25, "Confectionery"},
-        {93, 25, "Newsagent"},
-        {94, 25, "Copyshop"},
-        {95, 25, "Dairy"},
-        {96, 25, "Computer"},
-        {97, 25, "Hairdresser"},
-        {98, 25, "Department Store"},
-        {99, 25, "Optician"},
-        {100, 25, "Electronics"},
-        {101, 25, "Carpet"},
-        {102, 25, "Furniture"},
-        {103, 25, "Outdoor"},
-        {104, 25, "Garden Centre"},
-        {105, 25, "Jewelry"},
-        {106, 25, "Diy"},
-        {107, 25, "Gift"},
-        {108, 25, "Hifi"},
-        {109, 25, "Houseware"},
-        {110, 25, "Interior Decoration"},
-        {111, 25, "Shoes"},
-        {112, 25, "Paint"},
-        {113, 25, "Sports"},
-        {114, 25, "Massage"},
-        {115, 25, "Medical Supply"},
-        {116, 25, "Atm"},
-        {117, 25, "Bank"},
-        {118, 25, "Amusement Arcade"},
-        {119, 25, "Casino"},
-        {120, 25, "Musical Instrument"},
-        {121, 25, "Cinema"},
-        {122, 50, "Museum"},
-        {123, 25, "Nightclub"},
-        {124, 25, "Theatre"},
-        {125, 25, "Video Games"},
-        {126, 25, "Beach Resort"},
-        {127, 25, "Hospital"},
-        {128, 25, "Police"},
-        {129, 25, "Bowling Alley"},
-        {130, 25, "Fitness"},
-        {131, 25, "Golf"},
-        {132, 25, "Stationery"},
-        {133, 25, "Perfumery"},
-        {134, 50, "Picnic"},
-        {135, 25, "Ticket"},
-        {136, 25, "Tobacco"},
-        {137, 25, "Toys"},
-        {138, 25, "Trade"},
-        {139, 25, "Travel Agency"},
-        {140, 25, "Tyres"},
-        {141, 25, "Variety Store"},
-        {142, 25, "Video"},
-        {143, 25, "Community Centre"},
-        {144, 50, "Alpinehut"},
-        {145, 50, "Apartment"},
-        {146, 50, "Artwork"},
-        {147, 25, "Library"},
-        {148, 25, "Place Of Worship"},
-        {149, 25, "Photo"},
-        {150, 25, "Second Hand"},
-        {151, 50, "Chalet"},
-        {152, 25, "Courthouse"},
-        {153, 25, "Embassy"},
-        {154, 50, "Hostel"},
-        {155, 25, "Post Office"},
-        {156, 25, "Pharmacy"},
-        {157, 50, "Motel"},
-        {158, 25, "Doctors"},
-        {159, 25, "Tea"},
-        {160, 50, "Audioguide"},
-        {161, 50, "Terminal"},
-        {162, 50, "Board"},
-        {163, 50, "Wilderness Hut"},
-        {164, 50, "Guest House"},
-        {165, 25, "Laundry"},
-        {166, 25, "Bird Hide"},
-        {167, 50, "Guidepost"},
-        {168, 25, "Dance"},
-        {169, 25, "Firepit"},
-        {170, 25, "Fishing"},
-        {171, 25, "Beauty"},
-        {172, 50, "Map"},
-        {173, 25, "Town Hall"},
-        {174, 25, "Miniature Golf"},
-        {175, 25, "Outdoor Seating"},
-        {176, 25, "Playground"},
-        {177, 25, "Sauna"},
-        {178, 25, "Slipway"},
-        {179, 25, "Golf Pin"},
-        {180, 25, "Archaeological Site"},
-        {181, 25, "Bust"},
-        {182, 25, "Castle"},
-        {183, 25, "City Gate"},
-        {184, 25, "Fort"},
-        {185, 25, "Fortress"},
-        {186, 25, "Manor"},
-        {187, 25, "Memorial"},
-        {188, 25, "Bell Tower"},
-        {189, 25, "Obelisk"},
-        {190, 25, "Palace"},
-        {191, 25, "Plaque"},
-        {192, 25, "Shrine"},
-        {193, 25, "Statue"},
-        {194, 25, "Stone"},
-        {195, 25, "Charging Station"},
-        {196, 25, "Pet"},
-        {197, 50, "Camping"},
-        {198, 25, "Chimney"},
-        {199, 25, "Communications Tower"},
-        {200, 25, "Crane"},
-        {201, 25, "Cross"},
-        {202, 25, "Generator Wind"},
-        {203, 25, "Lighthouse"},
-        {204, 25, "Mast"},
-        {205, 25, "Mast Communications"},
-        {206, 25, "Mast Lighting"},
-        {207, 25, "Power Tower"},
-        {208, 25, "Power Tower Small"},
-        {209, 25, "Storage Tank"},
-        {210, 25, "Telescope Dish"},
-        {211, 25, "Telescope Dome"},
-        {212, 25, "Tower Cantilever Communication"},
-        {213, 25, "Tower Cooling"},
-        {214, 25, "Tower Defensive"},
-        {215, 25, "Tower Dish"},
-        {216, 25, "Tower Dome"},
-        {217, 25, "Tower Generic"},
-        {218, 25, "Tower Lattice"},
-        {219, 25, "Tower Lattice Communication"},
-        {220, 25, "Tower Lattice Lighting"},
-        {221, 25, "Tower Lighting"},
-        {222, 25, "Tower Observation"},
-        {223, 25, "Water Tower"},
-        {224, 25, "Windmill"},
-        {225, 25, "Cave"},
-        {226, 25, "Peak"},
-        {227, 25, "Saddle"},
-        {228, 25, "Spring"},
-        {229, 25, "Waterfall"},
-        {230, 25, "Consulate"},
-        {231, 25, "Bunker"},
-        {232, 25, "Ceremonial Gate"},
-        {233, 25, "Elevator"},
-        {234, 25, "Ford"},
-        {235, 25, "Traffic Light"},
-        {236, 25, "Cattle Grid"},
-        {237, 25, "Cycle Barrier"},
-        {238, 25, "Full Height Turnstile"},
-        {239, 25, "Gate"},
-        {240, 25, "Kissing Gate"},
-        {241, 25, "Level Crossing"},
-        {242, 25, "Level Crossing2"},
-        {243, 25, "Level Crossing Incomplete"},
-        {244, 25, "Lift Gate"},
-        {245, 25, "Motorcycle Barrier"},
-        {246, 25, "Stile"},
-        {247, 25, "Toll Booth"},
+        {1, 60, "All restaurants"},
+        {2, 60, "American"},
+        {3, 60, "Bakery"},
+        {4, 60, "Health / diet food"},
+        {5, 60, "Barbeque"},
+        {6, 60, "Bistro"},
+        {7, 60, "Brazilian"},
+        {8, 60, "Brew pub"},
+        {9, 60, "Burgers"},
+        {10, 60, "Caribbean"},
+        {11, 60, "Jamaican"},
+        {12, 60, "Chinese"},
+        {13, 60, "Cajun"},
+        {14, 60, "Deli"},
+        {16, 60, "Cafeteria"},
+        {18, 60, "French"},
+        {19, 60, "Fast food"},
+        {20, 60, "German"},
+        {21, 60, "Greek"},
+        {22, 60, "Irish"},
+        {23, 60, "Hawaiian"},
+        {24, 60, "Mediterranean"},
+        {25, 60, "Kosher"},
+        {26, 60, "Korean"},
+        {27, 60, "Indian"},
+        {28, 60, "Italian"},
+        {29, 60, "Japanese"},
+        {30, 60, "Mexican"},
+        {31, 60, "Middle Eastern"},
+        {32, 60, "Moroccan"},
+        {33, 60, "Pizza"},
+        {34, 60, "Polish"},
+        {35, 60, "Other"},
+        {36, 60, "Russian / Ukranian"},
+        {37, 60, "Seafood"},
+        {38, 60, "Chicken"},
+        {40, 60, "Spanish"},
+        {41, 60, "Steak house"},
+        {42, 60, "Swiss"},
+        {43, 60, "Thai"},
+        {45, 60, "Vegetarian"},
+        {46, 60, "Vietnamese"},
+        {47, 60, "Banquet / catering"},
+        {48, 60, "Coffee house & café"},
+        {49, 60, "Convenience store"},
+        {50, 60, "Grocery"},
+        {51, 60, "Ice cream parlor"},
+        {52, 60, "Specialty food"},
+        {53, 60, "Wine & liquor"},
+        {54, 300, "Winery"},
+        {55, 100, "Auto parts"},
+        {56, 60, "All dealerships"},
+        {57, 300, "Ford"},
+        {58, 300, "Lincoln"},
+        {59, 60, "Car wash"},
+        {60, 100, "Fuel station"},
+        {62, 100, "E85 fuel station"},
+        {64, 60, "Electric charge station"},
+        {65, 100, "Metro rail station"},
+        {67, 100, "Diesel"},
+        {69, 60, "Oil change"},
+        {71, 60, "Parking garage"},
+        {72, 60, "Parking lot"},
+        {73, 100, "Rental car"},
+        {74, 60, "Towing"},
+        {75, 100, "Vehicle maintenance & repair"},
+        {76, 100, "Tire dealer"},
+        {77, 100, "Accommodations"},
+        {78, 300, "Historical site"},
+        {79, 300, "International border crossing"},
+        {80, 300, "Marina"},
+        {81, 200, "Airport"},
+        {82, 100, "Bus station"},
+        {84, 600, "Ferry terminal"},
+        {85, 300, "Railway station"},
+        {87, 200, "Rest area"},
+        {88, 100, "RV park / campground"},
+        {89, 300, "Tourist attraction"},
+        {90, 200, "Tourist info"},
+        {91, 100, "Zoo & botanical gardens"},
+        {94, 60, "Book store"},
+        {95, 60, "Clothing store"},
+        {96, 60, "Computer & software"},
+        {97, 60, "Cosmetics / beauty"},
+        {98, 60, "Department store"},
+        {99, 60, "Discount store"},
+        {100, 60, "Electronics"},
+        {101, 60, "Floor covering"},
+        {102, 60, "Furniture store"},
+        {103, 60, "Florist"},
+        {104, 60, "Garden center"},
+        {105, 60, "Jewelry"},
+        {106, 60, "Hardware / home store"},
+        {107, 60, "Gift shop / souvenir"},
+        {108, 60, "Paint"},
+        {109, 60, "Major appliances"},
+        {110, 60, "Office supply"},
+        {111, 60, "Shoe store"},
+        {112, 200, "Shopping center / mall"},
+        {113, 60, "Sporting goods"},
+        {114, 60, "Used merchandise"},
+        {115, 100, "Wholesale clubs"},
+        {116, 60, "ATM"},
+        {117, 60, "Banking"},
+        {118, 300, "Amusement / theme park"},
+        {119, 300, "Casino"},
+        {120, 100, "Exhibition / conference center"},
+        {121, 100, "Movie theater"},
+        {122, 100, "Museum"},
+        {123, 100, "Night life"},
+        {124, 100, "Performing arts"},
+        {125, 60, "Video & gaming"},
+        {126, 300, "Beach"},
+        {127, 100, "Hospital"},
+        {128, 100, "Police"},
+        {129, 60, "Bowling"},
+        {130, 60, "Fitness center"},
+        {131, 60, "Golf course"},
+        {132, 60, "Golf practice range"},
+        {133, 100, "Ice arena"},
+        {134, 200, "Parks"},
+        {135, 100, "Race track"},
+        {136, 60, "Recreation facility"},
+        {137, 100, "City center"},
+        {138, 200, "Spectator sports complex"},
+        {139, 100, "Tennis court"},
+        {140, 300, "Ski resort"},
+        {142, 60, "Business facility"},
+        {143, 100, "Community center"},
+        {144, 60, "Higher education"},
+        {145, 60, "K-12 schools"},
+        {146, 60, "Fire department"},
+        {147, 60, "Library"},
+        {148, 100, "Worship"},
+        {152, 60, "Court house"},
+        {153, 200, "Embassy"},
+        {155, 60, "Post office"},
+        {156, 60, "Pharmacy"},
+        {157, 60, "Retirement / nursing homes"},
+        {158, 200, "Urgent care center"},
+        {161, 60, "Barber shop"},
+        {162, 60, "Beauty salon"},
+        {163, 60, "Nail salon"},
+        {165, 60, "Cleaners / laundry"},
+        {166, 100, "Funeral home"},
+        {167, 100, "Storage"},
+        {168, 60, "Tailor & alteration"},
+        {169, 100, "Vet service"},
+        {173, 100, "City"},
+        {175, 100, "Other government office"},
+        {302, 60, "Park & ride"},
+        {303, 60, "Specialty clothing store"},
+        {304, 60, "Other shopping"},
+        {305, 200, "Military base"},
     };
     return cats;
 }
@@ -567,96 +475,103 @@ const std::vector<CategoryDef>& standard_categories() {
 int classify_osm_poi(const std::string& key, const std::string& val) {
     static const std::unordered_map<std::string, std::unordered_map<std::string, int>> kKeyMaps = {
         {"amenity", {
-            {"advertising_column", 32}, {"aerodrome", 81}, {"arts_centre", 3}, {"atm", 116},
-            {"bank", 117}, {"bar", 6}, {"bbq", 7}, {"bench", 8}, {"bicycle_parking", 9},
-            {"bicycle_repair_station", 10}, {"biergarten", 11}, {"boat_rental", 12},
-            {"bureau_de_change", 13}, {"bus_station", 82}, {"cafe", 48}, {"car_wash", 59},
-            {"casino", 119}, {"charging_station", 195}, {"cinema", 121}, {"community_centre", 143},
-            {"courthouse", 152}, {"dentist", 22}, {"doctors", 158}, {"drinking_water", 24},
-            {"emergency_phone", 25}, {"entrance", 26}, {"excrement_bags", 27}, {"fast_food", 17},
-            {"ferry_terminal", 84}, {"fire_station", 30}, {"fountain", 31}, {"fuel", 60},
-            {"helipad", 33}, {"hospital", 127}, {"hunting_stand", 35}, {"ice_cream", 36},
-            {"internet_cafe", 2}, {"library", 147}, {"motorcycle_parking", 39}, {"nightclub", 123},
-            {"parcel_locker", 41}, {"parking", 71}, {"parking_entrance_multistorey", 43},
-            {"parking_entrance_underground", 44}, {"parking_subtle", 45}, {"parking_tickets", 46},
-            {"pharmacy", 156}, {"place_of_worship", 148}, {"police", 128}, {"post_box", 4},
-            {"post_office", 155}, {"prison", 52}, {"pub", 5}, {"public_bath", 54},
-            {"public_bookcase", 15}, {"public_transport_tickets", 16}, {"recycling", 18},
-            {"rental_bicycle", 19}, {"rental_car", 73}, {"restaurant", 1}, {"shelter", 61},
-            {"shower", 62}, {"social_facility", 63}, {"taxi", 56}, {"telephone", 65},
-            {"theatre", 124}, {"toilets", 67}, {"town_hall", 173}, {"vehicle_inspection", 69},
-            {"veterinary", 70}, {"waste_basket", 20}, {"waste_disposal", 72}, {"food_court", 17},
-            {"parking_entrance", 44}, {"townhall", 173},
+            {"arts_centre", 124}, {"atm", 116}, {"bank", 117}, {"bar", 123},
+            {"biergarten", 123}, {"boat_rental", 80}, {"bureau_de_change", 117},
+            {"bus_station", 82}, {"cafe", 48}, {"car_rental", 73}, {"car_wash", 59},
+            {"casino", 119}, {"charging_station", 64}, {"cinema", 121},
+            {"clinic", 158}, {"college", 144}, {"community_centre", 143},
+            {"conference_centre", 120}, {"courthouse", 152}, {"dentist", 158},
+            {"doctors", 158}, {"events_venue", 47}, {"exhibition_centre", 120},
+            {"fast_food", 19}, {"ferry_terminal", 84}, {"fire_station", 146},
+            {"food_court", 19}, {"fuel", 60}, {"funeral_hall", 166},
+            {"hospital", 127}, {"ice_cream", 51}, {"internet_cafe", 48},
+            {"kindergarten", 145}, {"library", 147}, {"nightclub", 123},
+            {"nursing_home", 157}, {"parking", 72}, {"parking_entrance", 71},
+            {"parking_entrance_multistorey", 71}, {"parking_entrance_underground", 71},
+            {"pharmacy", 156}, {"place_of_worship", 148}, {"police", 128},
+            {"post_office", 155}, {"prison", 175}, {"pub", 123},
+            {"restaurant", 1}, {"school", 145}, {"social_facility", 157},
+            {"taxi", 82}, {"theatre", 124}, {"townhall", 173}, {"town_hall", 173},
+            {"university", 144}, {"vehicle_inspection", 75}, {"veterinary", 169},
         }},
         {"shop", {
-            {"alcohol", 53}, {"art", 21}, {"bag", 23}, {"bakery", 76}, {"beauty", 171},
-            {"bed", 28}, {"beverages", 79}, {"bicycle", 80}, {"bookmaker", 29}, {"butcher", 34},
-            {"car", 57}, {"car_parts", 55}, {"car_repair", 75}, {"carpet", 101}, {"charity", 87},
-            {"chemist", 38}, {"clothes", 40}, {"coffee", 42}, {"computer", 96},
-            {"confectionery", 92}, {"convenience", 49}, {"copyshop", 94}, {"dairy", 95},
-            {"deli", 14}, {"department_store", 98}, {"doityourself", 106}, {"electronics", 100},
-            {"fabric", 47}, {"florist", 51}, {"furniture", 102}, {"garden_centre", 104},
-            {"gift", 107}, {"greengrocer", 64}, {"hairdresser", 97}, {"hearing_aids", 66},
-            {"hifi", 108}, {"houseware", 109}, {"interior_decoration", 110}, {"jewelry", 105},
-            {"laundry", 165}, {"marketplace", 68}, {"massage", 114}, {"medical_supply", 115},
-            {"mobile_phone", 83}, {"motorcycle", 85}, {"motorcycle_repair", 86}, {"music", 91},
-            {"musical_instrument", 120}, {"newsagent", 93}, {"optician", 99}, {"outdoor", 103},
-            {"paint", 112}, {"perfumery", 133}, {"pet", 196}, {"photo", 149}, {"seafood", 37},
-            {"second_hand", 150}, {"shoes", 111}, {"sports", 113}, {"stationery", 132},
-            {"supermarket", 50}, {"tea", 159}, {"ticket", 135}, {"tobacco", 136}, {"toys", 137},
-            {"trade", 138}, {"travel_agency", 139}, {"tyres", 140}, {"variety_store", 141},
-            {"video", 142}, {"video_games", 125}, {"mall", 98}, {"hardware", 106},
-            {"dry_cleaning", 165},
+            {"alcohol", 53}, {"antiques", 114}, {"appliance", 109}, {"art", 107},
+            {"bag", 303}, {"bakery", 3}, {"beauty", 162}, {"bed", 102},
+            {"beverages", 52}, {"bicycle", 113}, {"books", 94}, {"boutique", 303},
+            {"butcher", 52}, {"car", 56}, {"car_parts", 55}, {"car_repair", 75},
+            {"carpet", 101}, {"charity", 114}, {"chemist", 156}, {"clothes", 95},
+            {"coffee", 48}, {"computer", 96}, {"confectionery", 52},
+            {"convenience", 49}, {"copyshop", 110}, {"cosmetics", 97},
+            {"dairy", 52}, {"deli", 14}, {"department_store", 98},
+            {"doityourself", 106}, {"dry_cleaning", 165}, {"electronics", 100},
+            {"fabric", 304}, {"florist", 103}, {"furniture", 102},
+            {"garden_centre", 104}, {"gift", 107}, {"greengrocer", 52},
+            {"hairdresser", 161}, {"hardware", 106}, {"health_food", 4},
+            {"hearing_aids", 158}, {"hifi", 100}, {"houseware", 109},
+            {"interior_decoration", 102}, {"jewelry", 105}, {"laundry", 165},
+            {"mall", 112}, {"massage", 162}, {"medical_supply", 156},
+            {"mobile_phone", 100}, {"motorcycle", 56}, {"motorcycle_repair", 75},
+            {"music", 100}, {"musical_instrument", 304}, {"newsagent", 94},
+            {"optician", 158}, {"outdoor", 113}, {"paint", 108}, {"pawnbroker", 114},
+            {"perfumery", 97}, {"pet", 304}, {"photo", 100}, {"seafood", 52},
+            {"second_hand", 114}, {"shoes", 111}, {"sports", 113},
+            {"stationery", 110}, {"storage_rental", 167}, {"supermarket", 50},
+            {"tailor", 168}, {"tea", 48}, {"ticket", 124}, {"tobacco", 304},
+            {"toys", 125}, {"trade", 106}, {"travel_agency", 142},
+            {"tyres", 76}, {"variety_store", 99}, {"video", 125},
+            {"video_games", 125}, {"wholesale", 115}, {"wine", 53},
         }},
         {"tourism", {
-            {"alpinehut", 144}, {"apartment", 145}, {"artwork", 146}, {"audioguide", 160},
-            {"board", 162}, {"camp_site", 197}, {"caravan_site", 88}, {"chalet", 151},
-            {"guest_house", 164}, {"guidepost", 167}, {"hostel", 154}, {"hotel", 77},
-            {"map", 172}, {"motel", 157}, {"museum", 122}, {"information", 90},
-            {"picnic_site", 134}, {"terminal", 161}, {"viewpoint", 89}, {"wilderness_hut", 163},
-            {"attraction", 89},
+            {"alpine_hut", 77}, {"alpinehut", 77}, {"apartment", 77},
+            {"attraction", 89}, {"camp_site", 88}, {"caravan_site", 88},
+            {"chalet", 77}, {"guest_house", 77}, {"hostel", 77}, {"hotel", 77},
+            {"information", 90}, {"motel", 77}, {"museum", 122},
+            {"picnic_site", 134}, {"resort", 77}, {"theme_park", 118},
+            {"viewpoint", 89}, {"zoo", 91},
         }},
         {"leisure", {
-            {"amusement_arcade", 118}, {"beach_resort", 126}, {"bird_hide", 166},
-            {"bowling_alley", 129}, {"dance", 168}, {"firepit", 169}, {"fishing", 170},
-            {"fitness_centre", 130}, {"golf_course", 131}, {"golf_pin", 179},
-            {"miniature_golf", 174}, {"outdoor_seating", 175}, {"playground", 176}, {"sauna", 177},
-            {"slipway", 178}, {"water_park", 74}, {"park", 134}, {"garden", 134},
-            {"sports_centre", 130}, {"swimming_pool", 74},
+            {"amusement_arcade", 118}, {"beach_resort", 126}, {"bowling_alley", 129},
+            {"dance", 123}, {"fitness_centre", 130}, {"garden", 91},
+            {"golf_course", 131}, {"ice_rink", 133}, {"marina", 80},
+            {"miniature_golf", 132}, {"park", 134}, {"pitch", 136},
+            {"playground", 134}, {"resort", 140}, {"sports_centre", 130},
+            {"stadium", 138}, {"swimming_pool", 136}, {"tennis_court", 139},
+            {"track", 135}, {"water_park", 118},
         }},
         {"historic", {
-            {"archaeological_site", 180}, {"bust", 181}, {"castle", 182}, {"city_gate", 183},
-            {"fort", 184}, {"fortress", 185}, {"manor", 186}, {"memorial", 187},
-            {"monument", 78}, {"obelisk", 189}, {"palace", 190}, {"plaque", 191},
-            {"shrine", 192}, {"statue", 193}, {"stone", 194},
+            {"archaeological_site", 78}, {"battlefield", 78}, {"castle", 78},
+            {"city_gate", 78}, {"fort", 78}, {"fortress", 78}, {"manor", 78},
+            {"memorial", 78}, {"monument", 78}, {"ruins", 78},
         }},
-        {"man_made", {
-            {"bell_tower", 188}, {"bunker", 231}, {"ceremonial_gate", 232}, {"chimney", 198},
-            {"communications_tower", 199}, {"crane", 200}, {"cross", 201},
-            {"generator_wind", 202}, {"lighthouse", 203}, {"mast", 204},
-            {"mast_communications", 205}, {"mast_lighting", 206}, {"power_tower", 207},
-            {"power_tower_small", 208}, {"storage_tank", 209}, {"telescope_dish", 210},
-            {"telescope_dome", 211}, {"tower_cantilever_communication", 212},
-            {"tower_cooling", 213}, {"tower_defensive", 214}, {"tower_dish", 215},
-            {"tower_dome", 216}, {"tower_generic", 217}, {"tower_lattice", 218},
-            {"tower_lattice_communication", 219}, {"tower_lattice_lighting", 220},
-            {"tower_lighting", 221}, {"tower_observation", 222}, {"water_tower", 223},
-            {"windmill", 224},
-        }},
-        {"natural", {
-            {"cave", 225}, {"peak", 226}, {"saddle", 227}, {"spring", 228}, {"waterfall", 229},
+        {"healthcare", {
+            {"hospital", 127}, {"clinic", 158}, {"doctor", 158}, {"dentist", 158},
+            {"pharmacy", 156}, {"rehabilitation", 157}, {"urgent_care", 158},
         }},
         {"office", {
-            {"consulate", 230}, {"embassy", 153},
+            {"government", 175}, {"embassy", 153}, {"consulate", 153},
+            {"lawyer", 142}, {"insurance", 142}, {"estate_agent", 142},
+        }},
+        {"craft", {
+            {"winery", 54}, {"brewery", 8}, {"caterer", 47}, {"bakery", 3},
+            {"tailor", 168},
+        }},
+        {"aeroway", {
+            {"aerodrome", 81},
+        }},
+        {"railway", {
+            {"station", 85}, {"halt", 85}, {"subway_entrance", 65},
         }},
         {"highway", {
-            {"bus_stop", 58}, {"elevator", 233}, {"ford", 234}, {"traffic_light", 235},
+            {"rest_area", 87}, {"services", 87},
+        }},
+        {"natural", {
+            {"beach", 126},
         }},
         {"barrier", {
-            {"cattle_grid", 236}, {"cycle_barrier", 237}, {"full-height_turnstile", 238},
-            {"gate", 239}, {"kissing_gate", 240}, {"level_crossing", 241},
-            {"level_crossing2", 242}, {"level_crossing_incomplete", 243}, {"lift_gate", 244},
-            {"motorcycle_barrier", 245}, {"stile", 246}, {"toll_booth", 247},
+            {"border_control", 79},
+        }},
+        {"landuse", {
+            {"military", 305},
         }},
     };
 
@@ -667,72 +582,78 @@ int classify_osm_poi(const std::string& key, const std::string& val) {
             return vit->second;
         }
     }
-    if (key == "healthcare") {
-        if (val == "hospital") return 127;
-        if (val == "clinic" || val == "doctor") return 158;
-        if (val == "pharmacy") return 156;
-    }
-    if (key == "aeroway" && val == "aerodrome") return 81;
-    if (key == "shop") return 23;
+    if (key == "historic") return 78;
+    if (key == "office") return 142;
+    if (key == "shop") return 304;
     return kFallbackCategoryId;
 }
 
-int parent_group_for_category_id(int id) {
-    switch (id) {
-        case 1: case 5: case 6: case 7: case 11: case 14: case 17: case 34: case 36:
-        case 37: case 42: case 48: case 53: case 64: case 76: case 79: case 92: case 95:
-        case 159:
-            return 1001;
-        case 10: case 55: case 57: case 59: case 69: case 73: case 75: case 80: case 85:
-        case 86: case 140:
-            return 1002;
-        case 60: case 195:
-            return 1003;
-        case 9: case 39: case 43: case 44: case 45: case 46: case 71:
-            return 1005;
-        case 12: case 19: case 33: case 77: case 78: case 81: case 84: case 88: case 89:
-        case 90: case 122: case 144: case 145: case 146: case 151: case 154: case 157:
-        case 160: case 161: case 162: case 163: case 164: case 167: case 172: case 197:
-            return 1006;
-        case 16: case 56: case 58: case 82:
-            return 1007;
-        case 21: case 23: case 29: case 40: case 47: case 49: case 50: case 51: case 68:
-        case 83: case 87: case 91: case 93: case 96: case 97: case 98: case 100: case 103:
-        case 105: case 107: case 108: case 111: case 113: case 120: case 132: case 133:
-        case 135: case 136: case 137: case 138: case 141: case 142: case 149: case 150:
-        case 171: case 196:
-            return 1008;
-        case 28: case 101: case 102: case 104: case 106: case 109: case 110: case 112:
-            return 1009;
-        case 13: case 116: case 117:
-            return 1010;
-        case 3: case 118: case 119: case 121: case 123: case 124: case 125:
-            return 1011;
-        case 25: case 30: case 127: case 128:
-            return 1012;
-        case 35: case 74: case 126: case 129: case 130: case 131: case 134: case 166:
-        case 168: case 169: case 170: case 174: case 175: case 176: case 177: case 178:
-        case 179:
-            return 1013;
-        case 8: case 15: case 18: case 20: case 24: case 26: case 27: case 31: case 32:
-        case 54: case 61: case 62: case 63: case 67: case 72: case 143: case 147: case 148:
-            return 1015;
-        case 4: case 52: case 152: case 153: case 155: case 173: case 230:
-            return 1017;
-        case 22: case 38: case 66: case 70: case 99: case 115: case 156: case 158:
-            return 1018;
-        case 2: case 41: case 65: case 94: case 114: case 139: case 165:
-            return 1019;
-        case 180: case 181: case 182: case 183: case 184: case 185: case 186: case 187:
-        case 188: case 189: case 190: case 191: case 192: case 193: case 194: case 198:
-        case 199: case 200: case 201: case 202: case 203: case 204: case 205: case 206:
-        case 207: case 208: case 209: case 210: case 211: case 212: case 213: case 214:
-        case 215: case 216: case 217: case 218: case 219: case 220: case 221: case 222:
-        case 223: case 224: case 231: case 232:
-            return 1020;
-        default:
-            return 1021;
-    }
+struct WolverineGroupDef {
+    int id;
+    int radius_miles;
+    const char* label;
+    std::vector<int> child_ids;
+};
+
+const std::vector<WolverineGroupDef>& wolverine_groups() {
+    static const std::vector<WolverineGroupDef> groups = {
+        {1000, 60, "Food / drink & dining", {1001, 3, 47, 48, 49, 50, 4, 51, 52, 53, 54}},
+        {1001, 60, "Restaurant", {1, 2, 5, 6, 7, 8, 9, 16, 13, 10, 38, 12, 14, 19, 18, 20, 21, 23, 27, 22, 28, 11, 29, 26, 25, 24, 30, 31, 32, 33, 34, 36, 37, 40, 41, 42, 43, 45, 46, 35}},
+        {1002, 60, "Automotive", {55, 1003, 59, 67, 62, 64, 60, 69, 1005, 73, 76, 74, 75}},
+        {1003, 200, "Automobile dealership", {56, 57, 58}},
+        {1005, 60, "Parking", {302, 71, 72}},
+        {1006, 60, "Travel & transportation", {77, 81, 67, 62, 64, 60, 78, 79, 80, 1005, 1007, 73, 87, 88, 89, 90, 91}},
+        {1007, 60, "Public transit", {82, 84, 85, 65}},
+        {1008, 60, "Shopping", {94, 95, 96, 49, 97, 98, 99, 100, 107, 50, 1009, 105, 110, 304, 156, 111, 112, 303, 52, 113, 114, 115, 53}},
+        {1009, 60, "Home & garden", {101, 103, 102, 104, 106, 109, 108}},
+        {1010, 60, "Financial", {116, 117}},
+        {1011, 60, "Entertainment & arts", {118, 119, 120, 121, 122, 123, 124, 125, 91}},
+        {1012, 60, "Emergency", {127, 128}},
+        {1013, 60, "Recreation & sports", {126, 129, 130, 1014, 133, 80, 134, 135, 136, 88, 140, 138, 139}},
+        {1014, 100, "Golf", {131, 132}},
+        {1015, 60, "Community", {142, 137, 143, 1016, 146, 147, 134, 128, 148}},
+        {1016, 60, "Education", {144, 145}},
+        {1017, 60, "Government", {152, 153, 1022, 79, 305, 155}},
+        {1018, 60, "Health & medicine", {127, 156, 157, 158}},
+        {1019, 60, "Domestic services", {165, 103, 166, 1020, 167, 168, 169}},
+        {1020, 60, "Personal care services", {161, 162, 97, 163}},
+        {1022, 100, "Government offices", {173, 175}},
+    };
+    return groups;
+}
+
+const std::vector<int>& ancestor_groups_for_category_id(int id) {
+    static const std::unordered_map<int, std::vector<int>> kAncestors = []() {
+        std::unordered_map<int, std::vector<int>> direct_parents;
+        for (const auto& g : wolverine_groups()) {
+            for (int cid : g.child_ids) {
+                direct_parents[cid].push_back(g.id);
+            }
+        }
+        std::unordered_map<int, std::vector<int>> closure;
+        for (const auto& leaf : standard_categories()) {
+            std::vector<int> ancs;
+            std::unordered_set<int> seen;
+            std::vector<int> q = direct_parents[leaf.id];
+            for (std::size_t qi = 0; qi < q.size(); ++qi) {
+                int p = q[qi];
+                if (seen.insert(p).second) {
+                    ancs.push_back(p);
+                    auto pit = direct_parents.find(p);
+                    if (pit != direct_parents.end()) {
+                        for (int gp : pit->second) {
+                            q.push_back(gp);
+                        }
+                    }
+                }
+            }
+            closure.emplace(leaf.id, std::move(ancs));
+        }
+        return closure;
+    }();
+    static const std::vector<int> kEmpty;
+    auto it = kAncestors.find(id);
+    return (it != kAncestors.end()) ? it->second : kEmpty;
 }
 
 // ============================================================================
@@ -813,52 +734,41 @@ std::vector<std::uint32_t> encode_phone_digits_compact(
 }
 
 std::vector<std::uint8_t> build_category_tree(const RegionProfile& profile) {
-    struct ParentGroup {
-        int id;
-        int radius_miles;
-        const char* label;
-    };
-    static const ParentGroup kParentGroups[] = {
-        {1001, 25, "All restaurants"},
-        {1002, 25, "Automotive"},
-        {1003, 25, "Filling station"},
-        {1005, 10, "Parking"},
-        {1006, 50, "Travel & transportation"},
-        {1007, 25, "Public transport"},
-        {1008, 25, "Shopping"},
-        {1009, 25, "Home & garden"},
-        {1010, 25, "Financial"},
-        {1011, 25, "Entertainment & arts"},
-        {1012, 25, "Emergency"},
-        {1013, 25, "Recreation & sports"},
-        {1015, 25, "Community"},
-        {1017, 25, "Government"},
-        {1018, 25, "Health & medicine"},
-        {1019, 25, "Domestic services"},
-        {1020, 25, "Historic & Landmarks"},
-        {1021, 15, "Natural & Barriers"},
-    };
-
     std::vector<CategoryDef> leaves = standard_categories();
     std::sort(leaves.begin(), leaves.end(), [](const CategoryDef& a, const CategoryDef& b) {
         return a.id < b.id;
     });
 
-    const bool use_osm_groups = leaves.size() >= 200;
+    const auto& groups = wolverine_groups();
     std::vector<CategoryDef> all_cats = leaves;
-    std::vector<std::vector<std::uint16_t>> group_children;
-    if (use_osm_groups) {
-        for (const auto& pg : kParentGroups) {
-            std::vector<std::uint16_t> ch;
-            for (std::size_t idx = 0; idx < leaves.size(); ++idx) {
-                if (parent_group_for_category_id(leaves[idx].id) == pg.id) {
-                    ch.push_back(static_cast<std::uint16_t>(idx));
-                }
+    std::unordered_map<int, std::uint16_t> id_to_row;
+    id_to_row.reserve(leaves.size() + groups.size());
+    for (std::size_t i = 0; i < leaves.size(); ++i) {
+        id_to_row[leaves[i].id] = static_cast<std::uint16_t>(i);
+    }
+    for (const auto& g : groups) {
+        id_to_row[g.id] = static_cast<std::uint16_t>(all_cats.size());
+        all_cats.push_back({g.id, g.radius_miles, g.label});
+    }
+
+    std::vector<std::vector<std::uint16_t>> group_children(groups.size());
+    for (std::size_t g = 0; g < groups.size(); ++g) {
+        for (int cid : groups[g].child_ids) {
+            auto it = id_to_row.find(cid);
+            if (it != id_to_row.end()) {
+                group_children[g].push_back(it->second);
             }
-            if (!ch.empty()) {
-                all_cats.push_back({pg.id, pg.radius_miles, pg.label});
-                group_children.push_back(std::move(ch));
-            }
+        }
+    }
+
+    static constexpr int kTopGroupIds[] = {
+        1000, 1002, 1006, 1008, 1010, 1011, 1012, 1013, 1015, 1017, 1018, 1019
+    };
+    std::vector<std::uint16_t> root_children;
+    for (int tid : kTopGroupIds) {
+        auto it = id_to_row.find(tid);
+        if (it != id_to_row.end()) {
+            root_children.push_back(it->second);
         }
     }
 
@@ -873,13 +783,8 @@ std::vector<std::uint8_t> build_category_tree(const RegionProfile& profile) {
     const std::uint32_t cats_table_off = 16u + num_langs * 12u;
     const std::uint32_t child_pool_abs_off = cats_table_off + num_cats * 12u;
 
-    std::size_t child_shorts = 0;
-    if (use_osm_groups) {
-        for (const auto& ch : group_children) child_shorts += ch.size();
-        child_shorts += group_children.size();
-    } else {
-        child_shorts = leaves.size();
-    }
+    std::size_t child_shorts = root_children.size();
+    for (const auto& ch : group_children) child_shorts += ch.size();
     const std::uint32_t child_bytes = static_cast<std::uint32_t>(child_shorts * 2u);
     const std::uint32_t first_lang_off = ((child_pool_abs_off + child_bytes) + 7u) & ~7u;
 
@@ -933,38 +838,27 @@ std::vector<std::uint8_t> build_category_tree(const RegionProfile& profile) {
 
     std::uint16_t cur_child_rel16 = leaf_end_rel16;
     std::size_t pool_pos = child_pool_abs_off;
-    if (use_osm_groups) {
-        for (std::size_t g = 0; g < group_children.size(); ++g) {
-            const auto& pg = all_cats[leaves.size() + g];
-            const auto& ch = group_children[g];
-            put_u32_le(out.data() + row_pos, static_cast<std::uint32_t>(pg.id));
-            put_u32_le(out.data() + row_pos + 4, static_cast<std::uint32_t>(pg.radius_miles));
-            put_u16_le(out.data() + row_pos + 8, static_cast<std::uint16_t>(ch.size()));
-            put_u16_le(out.data() + row_pos + 10, cur_child_rel16);
-            row_pos += 12u;
-            cur_child_rel16 = static_cast<std::uint16_t>(cur_child_rel16 + ch.size() * 2u);
-            for (std::uint16_t idx : ch) {
-                put_u16_le(out.data() + pool_pos, idx);
-                pool_pos += 2u;
-            }
-        }
-        put_u32_le(out.data() + row_pos, kRootCategoryId);
-        put_u32_le(out.data() + row_pos + 4, 0);
-        put_u16_le(out.data() + row_pos + 8, static_cast<std::uint16_t>(group_children.size()));
+    for (std::size_t g = 0; g < group_children.size(); ++g) {
+        const auto& pg = all_cats[leaves.size() + g];
+        const auto& ch = group_children[g];
+        put_u32_le(out.data() + row_pos, static_cast<std::uint32_t>(pg.id));
+        put_u32_le(out.data() + row_pos + 4, static_cast<std::uint32_t>(pg.radius_miles));
+        put_u16_le(out.data() + row_pos + 8, static_cast<std::uint16_t>(ch.size()));
         put_u16_le(out.data() + row_pos + 10, cur_child_rel16);
-        for (std::size_t g = 0; g < group_children.size(); ++g) {
-            put_u16_le(out.data() + pool_pos, static_cast<std::uint16_t>(leaves.size() + g));
+        row_pos += 12u;
+        cur_child_rel16 = static_cast<std::uint16_t>(cur_child_rel16 + ch.size() * 2u);
+        for (std::uint16_t idx : ch) {
+            put_u16_le(out.data() + pool_pos, idx);
             pool_pos += 2u;
         }
-    } else {
-        put_u32_le(out.data() + row_pos, kRootCategoryId);
-        put_u32_le(out.data() + row_pos + 4, 0);
-        put_u16_le(out.data() + row_pos + 8, static_cast<std::uint16_t>(leaves.size()));
-        put_u16_le(out.data() + row_pos + 10, cur_child_rel16);
-        for (std::size_t i = 0; i < leaves.size(); ++i) {
-            put_u16_le(out.data() + pool_pos, static_cast<std::uint16_t>(i));
-            pool_pos += 2u;
-        }
+    }
+    put_u32_le(out.data() + row_pos, kRootCategoryId);
+    put_u32_le(out.data() + row_pos + 4, 0);
+    put_u16_le(out.data() + row_pos + 8, static_cast<std::uint16_t>(root_children.size()));
+    put_u16_le(out.data() + row_pos + 10, cur_child_rel16);
+    for (std::uint16_t idx : root_children) {
+        put_u16_le(out.data() + pool_pos, idx);
+        pool_pos += 2u;
     }
 
     std::size_t lang_pos = first_lang_off;
@@ -1012,8 +906,8 @@ void write_tmdb_config_stubs(const fs::path& tmdb_dir, const RegionProfile& prof
         "        <Feature description=\"\" name=\"near by smart speller\"><param name=\"spatial index file\" value=\"./\"/><param name=\"index file\" value=\"" + nearby_file + "\"/></Feature>\n"
         "        <Feature description=\"\" name=\"in state smart speller\"><param name=\"index file\" value=\"" + instate_file + "\"/></Feature>\n"
         "        <Feature description=\"\" name=\"phone number smart speller\"><param name=\"index file\" value=\"" + phone_file + "\"/></Feature>\n"
-        "        <Feature description=\"\" name=\"dynamic poi\"><param name=\"fuel station id\" value=\"60\"/><param name=\"ski id\" value=\"140\"/><param name=\"charge station id\" value=\"195\"/><param name=\"movie theater id\" value=\"121\"/></Feature>\n"
-        "        <Feature description=\"\" name=\"ford dealership brand id\"><param name=\"id\" value=\"294\"/></Feature>\n"
+        "        <Feature description=\"\" name=\"dynamic poi\"><param name=\"fuel station id\" value=\"60\"/><param name=\"ski id\" value=\"140\"/><param name=\"charge station id\" value=\"64\"/><param name=\"movie theater id\" value=\"121\"/></Feature>\n"
+        "        <Feature description=\"\" name=\"ford dealership brand id\"><param name=\"id\" value=\"294,282\"/></Feature>\n"
         "        <Feature description=\"\" name=\"packed file\"><param name=\"file list\" value=\"" + nearby_file + "," + instate_file + "," + phone_file + "\"/></Feature>\n"
         "    </FeatureSet>\n"
         "</DataDescription>\n";
@@ -1561,6 +1455,13 @@ void write_section_desc(
 // Locale PI TMDB Builder
 // ============================================================================
 
+struct NearbyCellSpan {
+    std::int32_t lat_micro = 0;
+    std::int32_t lon_micro = 0;
+    std::uint32_t offset = 0;
+    std::uint32_t length = 0;
+};
+
 std::vector<std::uint8_t> build_locale_pi_tmdb(
     std::string_view language_tag,
     std::uint32_t category_id,
@@ -1568,8 +1469,7 @@ std::vector<std::uint8_t> build_locale_pi_tmdb(
     std::int32_t min_lon_micro,
     std::int32_t max_lat_micro,
     std::int32_t max_lon_micro,
-    std::uint32_t nearby_root_offset,
-    std::uint32_t nearby_root_length) {
+    const std::vector<NearbyCellSpan>& cells) {
     constexpr std::uint32_t bitmap_off = 89u;
     constexpr std::uint32_t desc_prefix_off = 95u;
     constexpr std::uint32_t names_prefix_off = desc_prefix_off + 1u + 2u * 44u; // 184
@@ -1579,16 +1479,29 @@ std::vector<std::uint8_t> build_locale_pi_tmdb(
         std::int32_t lat;
         std::int32_t lon;
         std::uint32_t morton;
+        std::uint32_t off;
+        std::uint32_t len;
     };
-    const int grid_steps = (max_lat_micro > min_lat_micro && max_lon_micro > min_lon_micro) ? 4 : 1;
     std::vector<CornerRec> corners;
-    corners.reserve(25);
-    for (int yi = 0; yi <= grid_steps; ++yi) {
-        const std::int32_t lat = min_lat_micro + static_cast<std::int32_t>((static_cast<std::int64_t>(max_lat_micro - min_lat_micro) * yi) / grid_steps);
-        for (int xi = 0; xi <= grid_steps; ++xi) {
-            const std::int32_t lon = min_lon_micro + static_cast<std::int32_t>((static_cast<std::int64_t>(max_lon_micro - min_lon_micro) * xi) / grid_steps);
-            const std::uint32_t mk = compute_hilbert_key_15(lat, lon, min_lat_micro, min_lon_micro, max_lat_micro, max_lon_micro);
-            corners.push_back({lat, lon, mk});
+    if (cells.size() > 1) {
+        corners.reserve(cells.size());
+        for (const auto& c : cells) {
+            const std::uint32_t mk = compute_hilbert_key_15(
+                c.lat_micro, c.lon_micro, min_lat_micro, min_lon_micro, max_lat_micro, max_lon_micro);
+            corners.push_back({c.lat_micro, c.lon_micro, mk, c.offset, c.length});
+        }
+    } else {
+        const std::uint32_t single_off = cells.empty() ? 64u : cells[0].offset;
+        const std::uint32_t single_len = cells.empty() ? 0u : cells[0].length;
+        const int grid_steps = (max_lat_micro > min_lat_micro && max_lon_micro > min_lon_micro) ? 4 : 1;
+        corners.reserve(25);
+        for (int yi = 0; yi <= grid_steps; ++yi) {
+            const std::int32_t lat = min_lat_micro + static_cast<std::int32_t>((static_cast<std::int64_t>(max_lat_micro - min_lat_micro) * yi) / grid_steps);
+            for (int xi = 0; xi <= grid_steps; ++xi) {
+                const std::int32_t lon = min_lon_micro + static_cast<std::int32_t>((static_cast<std::int64_t>(max_lon_micro - min_lon_micro) * xi) / grid_steps);
+                const std::uint32_t mk = compute_hilbert_key_15(lat, lon, min_lat_micro, min_lon_micro, max_lat_micro, max_lon_micro);
+                corners.push_back({lat, lon, mk, single_off, single_len});
+            }
         }
     }
     std::sort(corners.begin(), corners.end(), [](const CornerRec& a, const CornerRec& b) {
@@ -1615,8 +1528,8 @@ std::vector<std::uint8_t> build_locale_pi_tmdb(
         write_fixed_str(payload, language_tag, 4);
         write_u32_le(payload, static_cast<std::uint32_t>(corners[i].lat));
         write_u32_le(payload, static_cast<std::uint32_t>(corners[i].lon));
-        write_u32_le(payload, nearby_root_offset);
-        write_u32_le(payload, nearby_root_length);
+        write_u32_le(payload, corners[i].off);
+        write_u32_le(payload, corners[i].len);
     }
 
     const std::uint32_t trailing_off = locale_spatial_off + static_cast<std::uint32_t>(payload.size());
@@ -3097,16 +3010,19 @@ struct NearbySpan {
 };
 
 struct NearbyBuildResult {
-    std::uint32_t root_offset = 64u;
-    std::uint32_t root_length = 0u;
-    std::map<int, NearbySpan> category_spans;
+    std::vector<NearbyCellSpan> root_cells;
+    std::map<int, std::vector<NearbyCellSpan>> category_cells;
 };
 
 NearbyBuildResult build_nearby_speller_to_file(
     std::string_view entry_name,
     const fs::path& out_index_file,
     const std::vector<SpellerPosting>& all_postings,
-    const std::map<int, std::vector<SpellerPosting>>& by_category) {
+    const std::map<int, std::vector<SpellerPosting>>& by_category,
+    std::int32_t min_lat_micro,
+    std::int32_t min_lon_micro,
+    std::int32_t max_lat_micro,
+    std::int32_t max_lon_micro) {
     const fs::path tmp_logical = out_index_file.string() + ".logical.tmp";
     NearbyBuildResult res;
     try {
@@ -3118,19 +3034,63 @@ NearbyBuildResult build_nearby_speller_to_file(
             std::memcpy(ver_hdr.data(), tag.data(), tag.size());
             out.write(reinterpret_cast<const char*>(ver_hdr.data()), 64);
 
-            const std::uint64_t root_len = write_auto_trie_block(out, all_postings, true);
-            require_u32(64ULL + root_len, "nearbyRootEnd");
-            res.root_offset = 64u;
-            res.root_length = static_cast<std::uint32_t>(root_len);
-            cursor += root_len;
+            auto write_spatial_postings = [&](const std::vector<SpellerPosting>& posts) -> std::vector<NearbyCellSpan> {
+                constexpr std::size_t kGridSplitThreshold = 4096;
+                constexpr int kGridN = 8;
+                const std::int32_t mid_lat = min_lat_micro + (max_lat_micro - min_lat_micro) / 2;
+                const std::int32_t mid_lon = min_lon_micro + (max_lon_micro - min_lon_micro) / 2;
+                if (posts.size() <= kGridSplitThreshold || max_lat_micro <= min_lat_micro || max_lon_micro <= min_lon_micro) {
+                    require_u32(cursor, "nearbyBlockOffset");
+                    const std::uint64_t blen = write_auto_trie_block(out, posts, true);
+                    require_u32(cursor + blen, "nearbyBlockEnd");
+                    NearbyCellSpan sp{mid_lat, mid_lon, static_cast<std::uint32_t>(cursor), static_cast<std::uint32_t>(blen)};
+                    cursor += blen;
+                    return {sp};
+                }
+                std::vector<std::vector<SpellerPosting>> buckets(kGridN * kGridN);
+                const std::int64_t lat_span = std::max<std::int64_t>(1, static_cast<std::int64_t>(max_lat_micro) - min_lat_micro);
+                const std::int64_t lon_span = std::max<std::int64_t>(1, static_cast<std::int64_t>(max_lon_micro) - min_lon_micro);
+                for (const auto& p : posts) {
+                    int gy = static_cast<int>((static_cast<std::int64_t>(p.lat_micro) - min_lat_micro) * kGridN / lat_span);
+                    int gx = static_cast<int>((static_cast<std::int64_t>(p.lon_micro) - min_lon_micro) * kGridN / lon_span);
+                    gy = std::clamp(gy, 0, kGridN - 1);
+                    gx = std::clamp(gx, 0, kGridN - 1);
+                    buckets[static_cast<std::size_t>(gy * kGridN + gx)].push_back(p);
+                }
+                std::vector<NearbyCellSpan> cells;
+                for (int gy = 0; gy < kGridN; ++gy) {
+                    for (int gx = 0; gx < kGridN; ++gx) {
+                        const auto& b = buckets[static_cast<std::size_t>(gy * kGridN + gx)];
+                        if (b.empty()) continue;
+                        require_u32(cursor, "nearbyCellOffset");
+                        const std::uint64_t blen = write_auto_trie_block(out, b, true);
+                        require_u32(cursor + blen, "nearbyCellEnd");
+                        const std::int32_t clat = min_lat_micro + static_cast<std::int32_t>(lat_span * (2 * gy + 1) / (2 * kGridN));
+                        const std::int32_t clon = min_lon_micro + static_cast<std::int32_t>(lon_span * (2 * gx + 1) / (2 * kGridN));
+                        cells.push_back({clat, clon, static_cast<std::uint32_t>(cursor), static_cast<std::uint32_t>(blen)});
+                        cursor += blen;
+                    }
+                }
+                return cells;
+            };
+
+            res.root_cells = write_spatial_postings(all_postings);
+
+            // Shared empty trie block for categories with 0 POIs
+            require_u32(cursor, "nearbyEmptyOffset");
+            const std::uint64_t empty_len = write_auto_trie_block(out, {}, true);
+            require_u32(cursor + empty_len, "nearbyEmptyEnd");
+            const std::int32_t mid_lat = min_lat_micro + (max_lat_micro - min_lat_micro) / 2;
+            const std::int32_t mid_lon = min_lon_micro + (max_lon_micro - min_lon_micro) / 2;
+            const NearbyCellSpan empty_span{mid_lat, mid_lon, static_cast<std::uint32_t>(cursor), static_cast<std::uint32_t>(empty_len)};
+            cursor += empty_len;
 
             for (const auto& [cid, posts] : by_category) {
-                if (posts.empty()) continue;
-                require_u32(cursor, "nearbyCategoryOffset");
-                const std::uint64_t cat_len = write_auto_trie_block(out, posts, true);
-                require_u32(cursor + cat_len, "nearbyCategoryEnd");
-                res.category_spans.emplace(cid, NearbySpan{static_cast<std::uint32_t>(cursor), static_cast<std::uint32_t>(cat_len)});
-                cursor += cat_len;
+                if (posts.empty()) {
+                    res.category_cells.emplace(cid, std::vector<NearbyCellSpan>{empty_span});
+                } else {
+                    res.category_cells.emplace(cid, write_spatial_postings(posts));
+                }
             }
         }
         package_paged_archive_to_file(entry_name, tmp_logical, out_index_file);
@@ -3303,26 +3263,38 @@ PoiCompiler::Summary PoiCompiler::compile(
 
     // 2. Nearby speller
     NearbyBuildResult nearby_res;
-    if (poi_count == 0) {
-        std::vector<SpellerPosting> stub = {{encode_upper_compact(dict.sym_by_cp, "DEFAULT"), 0u, w_micro, s_micro}};
-        nearby_res = build_nearby_speller_to_file(nearby_entry, tmdb_dir / nearby_entry, stub, {});
-    } else {
-        std::vector<SpellerPosting> all_nearby;
-        all_nearby.reserve(poi_count);
+    {
         std::map<int, std::vector<SpellerPosting>> by_cat;
-        for (std::size_t i = 0; i < poi_count; ++i) {
-            const auto& input = master_inputs[i];
-            SpellerPosting sp{
-                encode_upper_compact(dict.sym_by_cp, input.name),
-                assigned_keys[i],
-                input.lon_micro,
-                input.lat_micro
-            };
-            by_cat[input.category_id].push_back(sp);
-            by_cat[parent_group_for_category_id(input.category_id)].push_back(sp);
-            all_nearby.push_back(std::move(sp));
+        for (const auto& leaf : standard_categories()) {
+            by_cat[leaf.id];
         }
-        nearby_res = build_nearby_speller_to_file(nearby_entry, tmdb_dir / nearby_entry, all_nearby, by_cat);
+        for (const auto& g : wolverine_groups()) {
+            by_cat[g.id];
+        }
+        if (poi_count == 0) {
+            std::vector<SpellerPosting> stub = {{encode_upper_compact(dict.sym_by_cp, "DEFAULT"), 0u, w_micro, s_micro}};
+            nearby_res = build_nearby_speller_to_file(
+                nearby_entry, tmdb_dir / nearby_entry, stub, by_cat, s_micro, w_micro, n_micro, e_micro);
+        } else {
+            std::vector<SpellerPosting> all_nearby;
+            all_nearby.reserve(poi_count);
+            for (std::size_t i = 0; i < poi_count; ++i) {
+                const auto& input = master_inputs[i];
+                SpellerPosting sp{
+                    encode_upper_compact(dict.sym_by_cp, input.name),
+                    assigned_keys[i],
+                    input.lon_micro,
+                    input.lat_micro
+                };
+                by_cat[input.category_id].push_back(sp);
+                for (int anc : ancestor_groups_for_category_id(input.category_id)) {
+                    by_cat[anc].push_back(sp);
+                }
+                all_nearby.push_back(std::move(sp));
+            }
+            nearby_res = build_nearby_speller_to_file(
+                nearby_entry, tmdb_dir / nearby_entry, all_nearby, by_cat, s_micro, w_micro, n_micro, e_micro);
+        }
     }
 
     // 3. Phone speller
@@ -3358,12 +3330,12 @@ PoiCompiler::Summary PoiCompiler::compile(
         write_bytes_to_file(
             ldir / "0.tmdb",
             build_locale_pi_tmdb(lang, 0u, s_micro, w_micro, n_micro, e_micro,
-                                 nearby_res.root_offset, nearby_res.root_length));
-        for (const auto& [cid, span] : nearby_res.category_spans) {
+                                 nearby_res.root_cells));
+        for (const auto& [cid, cells] : nearby_res.category_cells) {
             write_bytes_to_file(
                 ldir / (std::to_string(cid) + ".tmdb"),
                 build_locale_pi_tmdb(lang, static_cast<std::uint32_t>(cid), s_micro, w_micro, n_micro, e_micro,
-                                     span.offset, span.length));
+                                     cells));
         }
     }
 

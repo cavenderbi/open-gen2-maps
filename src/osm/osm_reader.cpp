@@ -418,6 +418,39 @@ bool detect_poi_category(const TagMap& tags, std::string& cat_key, std::string& 
             return true;
         }
     }
+    const std::string& aeroway = get_tag_or_empty(tags, "aeroway");
+    if (aeroway == "aerodrome") {
+        cat_key = "aeroway";
+        cat_val = aeroway;
+        return true;
+    }
+    const std::string& railway = get_tag_or_empty(tags, "railway");
+    if (railway == "station" || railway == "subway_entrance" || railway == "halt") {
+        cat_key = "railway";
+        cat_val = railway;
+        return true;
+    }
+    const std::string& highway = get_tag_or_empty(tags, "highway");
+    if (highway == "rest_area" || highway == "services") {
+        cat_key = "highway";
+        cat_val = highway;
+        return true;
+    }
+    if (get_tag_or_empty(tags, "natural") == "beach") {
+        cat_key = "natural";
+        cat_val = "beach";
+        return true;
+    }
+    if (get_tag_or_empty(tags, "barrier") == "border_control") {
+        cat_key = "barrier";
+        cat_val = "border_control";
+        return true;
+    }
+    if (get_tag_or_empty(tags, "landuse") == "military") {
+        cat_key = "landuse";
+        cat_val = "military";
+        return true;
+    }
     return false;
 }
 

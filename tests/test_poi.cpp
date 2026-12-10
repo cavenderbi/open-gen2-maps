@@ -113,7 +113,7 @@ TEST(PoiCompilerTest, EmptyPoisWritesBootValidTmdbDir) {
 
     const auto tree = read_all(tmdb_dir / profile.category_tree_filename());
     ASSERT_GE(tree.size(), 16u);
-    EXPECT_EQ(rd_u32(tree.data()), 266u);
+    EXPECT_EQ(rd_u32(tree.data()), 176u);
     EXPECT_EQ(rd_u32(tree.data() + 4), 3u);
 
     const auto master = read_all(tmdb_dir / profile.master_tmdb_filename());
@@ -209,14 +209,14 @@ TEST(PoiCompilerTest, CompilesPoisAndVerifiesAllHeadersAndRecords) {
         const std::uint32_t num_cats = rd_u32(tree.data());
         const std::uint32_t num_langs = rd_u32(tree.data() + 4);
         const std::uint32_t first_lang_off = rd_u32(tree.data() + 8);
-        EXPECT_EQ(num_cats, 266u);
+        EXPECT_EQ(num_cats, 176u);
         EXPECT_EQ(num_langs, 3u);
         EXPECT_EQ(first_lang_off % 8u, 0u);
         // Root row is last row
         const std::size_t root_off = 16u + num_langs * 12u + (num_cats - 1u) * 12u;
         EXPECT_EQ(rd_u32(tree.data() + root_off), 65535u);
         EXPECT_EQ(rd_u32(tree.data() + root_off + 4), 0u);
-        EXPECT_EQ(rd_u16(tree.data() + root_off + 8), 18u);
+        EXPECT_EQ(rd_u16(tree.data() + root_off + 8), 12u);
     }
 
     // 3. Verify poi_data_nauc.tmdb (PF)
