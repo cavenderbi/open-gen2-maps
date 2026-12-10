@@ -3,6 +3,7 @@
 #include "osm2sync/lmore_compiler.hpp"
 #include "osm2sync/osm_reader.hpp"
 #include "osm2sync/packager.hpp"
+#include "osm2sync/routing_semantics.hpp"
 #include "osm2sync/tile_spiller.hpp"
 #include "osm2sync/types.hpp"
 
@@ -253,6 +254,29 @@ TEST(PackagerTest, WritesCardMetadataAndTrafficData) {
     EXPECT_EQ(sc[3], 'T');
 
     fs::remove_all(tmp, ec);
+}
+
+TEST(AcTest, NormalizeCountryNames) {
+    EXPECT_EQ(osm2sync::RoutingSemantics::normalize_country_code("United States"), "USA");
+    EXPECT_EQ(osm2sync::RoutingSemantics::normalize_country_code("United States of America"), "USA");
+    EXPECT_EQ(osm2sync::RoutingSemantics::normalize_country_code("u.s.a."), "USA");
+    EXPECT_EQ(osm2sync::RoutingSemantics::normalize_country_code("Canada"), "CAN");
+    EXPECT_EQ(osm2sync::RoutingSemantics::normalize_country_code("Mexico"), "MEX");
+    EXPECT_EQ(osm2sync::RoutingSemantics::normalize_country_code("jp"), "JPN");
+    EXPECT_EQ(osm2sync::RoutingSemantics::normalize_country_code("Japan"), "JPN");
+    EXPECT_EQ(osm2sync::RoutingSemantics::normalize_country_code("kr"), "KOR");
+    EXPECT_EQ(osm2sync::RoutingSemantics::normalize_country_code("South Korea"), "KOR");
+    EXPECT_EQ(osm2sync::RoutingSemantics::normalize_country_code("br"), "BRA");
+    EXPECT_EQ(osm2sync::RoutingSemantics::normalize_country_code("Brazil"), "BRA");
+    EXPECT_EQ(osm2sync::RoutingSemantics::normalize_country_code("nl"), "NLD");
+    EXPECT_EQ(osm2sync::RoutingSemantics::normalize_country_code("The Netherlands"), "NLD");
+    EXPECT_EQ(osm2sync::RoutingSemantics::normalize_country_code("uk"), "GBR");
+    EXPECT_EQ(osm2sync::RoutingSemantics::normalize_country_code("United Kingdom"), "GBR");
+    EXPECT_EQ(osm2sync::RoutingSemantics::normalize_country_code("ch"), "CHE");
+    EXPECT_EQ(osm2sync::RoutingSemantics::normalize_country_code("Switzerland"), "CHE");
+    EXPECT_EQ(osm2sync::RoutingSemantics::normalize_country_code("bm"), "BMU");
+    EXPECT_EQ(osm2sync::RoutingSemantics::normalize_country_code("ae"), "ARE");
+    EXPECT_EQ(osm2sync::RoutingSemantics::normalize_country_code("United Arab Emirates"), "ARE");
 }
 
 } // namespace

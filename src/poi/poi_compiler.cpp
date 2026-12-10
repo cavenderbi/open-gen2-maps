@@ -1,5 +1,6 @@
 #include "osm2sync/poi_compiler.hpp"
 #include "osm2sync/codec.hpp"
+#include "osm2sync/routing_semantics.hpp"
 #include "osm2sync/tile_spiller.hpp"
 
 #include <algorithm>
@@ -251,22 +252,8 @@ std::uint32_t to_upper_cp(std::uint32_t cp) {
     return cp;
 }
 
-std::string normalize_country_code(std::string_view raw) {
-    const std::string t = to_upper_ascii(trim_ascii(raw));
-    if (t.empty()) return {};
-    if (t == "US") return "USA";
-    if (t == "CA") return "CAN";
-    if (t == "MX") return "MEX";
-    if (t == "GB" || t == "UK") return "GBR";
-    if (t == "DE") return "DEU";
-    if (t == "FR") return "FRA";
-    if (t == "AU") return "AUS";
-    if (t == "NZ") return "NZL";
-    return t;
-}
-
 std::string normalize_country_part(std::string_view raw, std::string_view fallback) {
-    const std::string norm = normalize_country_code(raw);
+    const std::string norm = RoutingSemantics::normalize_country_code(std::string(raw));
     return norm.empty() ? std::string(fallback) : norm;
 }
 
