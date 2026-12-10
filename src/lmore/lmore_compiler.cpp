@@ -3,6 +3,8 @@
 #include "osm2sync/tile_spiller.hpp"
 
 #include <libdeflate.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <array>
@@ -1353,6 +1355,33 @@ struct EdgeCache {
         dir_flags.resize(n_segs);
         max_speed_kph.resize(n_segs);
         edge_flipped.assign(n_segs, 0);
+    }
+
+    void reserve_for_streaming(std::size_t n_segs, NodeTable* nt) {
+        seg_count = 0;
+        nodes = nt;
+        start_node_idx.reserve(n_segs);
+        end_node_idx.reserve(n_segs);
+        length_metres.reserve(n_segs);
+        attr_b1.reserve(n_segs);
+        attr_b2.reserve(n_segs);
+        dir_flags.reserve(n_segs);
+        max_speed_kph.reserve(n_segs);
+        edge_flipped.reserve(n_segs);
+    }
+
+    int push_edge(int s_idx, int e_idx, int len_m, std::uint8_t b1, std::uint8_t b2,
+                  std::uint8_t df, std::int16_t max_kph) {
+        int ei = seg_count++;
+        start_node_idx.push_back(s_idx);
+        end_node_idx.push_back(e_idx);
+        length_metres.push_back(len_m);
+        attr_b1.push_back(b1);
+        attr_b2.push_back(b2);
+        dir_flags.push_back(df);
+        max_speed_kph.push_back(max_kph);
+        edge_flipped.push_back(0);
+        return ei;
     }
 
     void build_adjacency_csr() {
@@ -2782,10 +2811,150 @@ void write_simple_str_list(std::vector<std::uint8_t>& out, const std::vector<std
     }
 }
 
+class SegmentStore {
+public:
+    explicit SegmentStore(std::filesystem::path path, std::size_t reserve_count = 0)
+        : path_(std::move(path)), out_(path_, std::ios::binary | std::ios::trunc) {
+        if (!out_) {
+            throw std::runtime_error("Failed to open lmore_segments.bin for writing");
+        }
+        if (reserve_count > 0) {
+            offsets_.reserve(reserve_count + 1);
+        }
+    }
+
+    ~SegmentStore() {
+        if (fd_ >= 0) {
+            ::close(fd_);
+            fd_ = -1;
+        }
+        std::error_code ec;
+        std::filesystem::remove(path_, ec);
+    }
+
+    SegmentStore(const SegmentStore&) = delete;
+    SegmentStore& operator=(const SegmentStore&) = delete;
+
+    int append(const RoadSegment& seg) {
+        offsets_.push_back(write_pos_);
+        buf_.clear();
+        auto put_bytes = [&](const void* p, std::size_t n) {
+            const auto* b = static_cast<const std::uint8_t*>(p);
+            buf_.insert(buf_.end(), b, b + n);
+        };
+        auto put_str = [&](const std::string& s) {
+            std::uint32_t len = static_cast<std::uint32_t>(s.size());
+            put_bytes(&len, sizeof(len));
+            if (len > 0) put_bytes(s.data(), len);
+        };
+        put_bytes(&seg.start_node_id, sizeof(seg.start_node_id));
+        put_bytes(&seg.end_node_id, sizeof(seg.end_node_id));
+        put_bytes(&seg.attr_b0, sizeof(seg.attr_b0));
+        put_bytes(&seg.attr_b1, sizeof(seg.attr_b1));
+        put_bytes(&seg.attr_b2, sizeof(seg.attr_b2));
+        put_bytes(&seg.form_of_way, sizeof(seg.form_of_way));
+        put_bytes(&seg.flags, sizeof(seg.flags));
+        put_str(seg.name);
+        put_str(seg.ref);
+        put_str(seg.country);
+        put_str(seg.state);
+        put_str(seg.county);
+        put_str(seg.city);
+        put_str(seg.postcode);
+        std::uint32_t npts = static_cast<std::uint32_t>(seg.points.size());
+        put_bytes(&npts, sizeof(npts));
+        if (npts > 0) {
+            put_bytes(seg.points.data(), npts * sizeof(FixedPoint));
+        }
+        out_.write(reinterpret_cast<const char*>(buf_.data()), static_cast<std::streamsize>(buf_.size()));
+        write_pos_ += buf_.size();
+        return static_cast<int>(offsets_.size() - 1);
+    }
+
+    void finish_writes() {
+        out_.flush();
+        out_.close();
+        offsets_.push_back(write_pos_);
+        fd_ = ::open(path_.c_str(), O_RDONLY);
+        if (fd_ < 0) {
+            throw std::runtime_error("Failed to open lmore_segments.bin for reading");
+        }
+        std::vector<std::uint8_t>().swap(buf_);
+    }
+
+    RoadSegment get(int ei) const {
+        std::uint64_t off = offsets_[static_cast<std::size_t>(ei)];
+        std::uint64_t len = offsets_[static_cast<std::size_t>(ei) + 1] - off;
+        thread_local std::vector<std::uint8_t> rbuf;
+        rbuf.resize(static_cast<std::size_t>(len));
+        std::size_t done = 0;
+        while (done < len) {
+            ssize_t r = ::pread(fd_, rbuf.data() + done, static_cast<std::size_t>(len - done),
+                                static_cast<off_t>(off + done));
+            if (r <= 0) {
+                throw std::runtime_error("Failed to pread from lmore_segments.bin");
+            }
+            done += static_cast<std::size_t>(r);
+        }
+        const std::uint8_t* p = rbuf.data();
+        const std::uint8_t* end = p + rbuf.size();
+        auto get_bytes = [&](void* dst, std::size_t n) {
+            if (static_cast<std::size_t>(end - p) < n) {
+                throw std::runtime_error("Corrupt lmore_segments.bin record");
+            }
+            std::memcpy(dst, p, n);
+            p += n;
+        };
+        auto get_str = [&](std::string& s) {
+            std::uint32_t slen = 0;
+            get_bytes(&slen, sizeof(slen));
+            if (static_cast<std::size_t>(end - p) < slen) {
+                throw std::runtime_error("Corrupt lmore_segments.bin string");
+            }
+            s.assign(reinterpret_cast<const char*>(p), slen);
+            p += slen;
+        };
+        RoadSegment seg;
+        get_bytes(&seg.start_node_id, sizeof(seg.start_node_id));
+        get_bytes(&seg.end_node_id, sizeof(seg.end_node_id));
+        get_bytes(&seg.attr_b0, sizeof(seg.attr_b0));
+        get_bytes(&seg.attr_b1, sizeof(seg.attr_b1));
+        get_bytes(&seg.attr_b2, sizeof(seg.attr_b2));
+        get_bytes(&seg.form_of_way, sizeof(seg.form_of_way));
+        get_bytes(&seg.flags, sizeof(seg.flags));
+        get_str(seg.name);
+        get_str(seg.ref);
+        get_str(seg.country);
+        get_str(seg.state);
+        get_str(seg.county);
+        get_str(seg.city);
+        get_str(seg.postcode);
+        std::uint32_t npts = 0;
+        get_bytes(&npts, sizeof(npts));
+        seg.points.resize(npts);
+        if (npts > 0) {
+            get_bytes(seg.points.data(), npts * sizeof(FixedPoint));
+        }
+        return seg;
+    }
+
+    int count() const {
+        return offsets_.empty() ? 0 : static_cast<int>(offsets_.size() - 1);
+    }
+
+private:
+    std::filesystem::path path_;
+    std::ofstream out_;
+    std::vector<std::uint64_t> offsets_;
+    std::vector<std::uint8_t> buf_;
+    std::uint64_t write_pos_ = 0;
+    int fd_ = -1;
+};
+
 std::vector<std::uint8_t> build_cell_attribute_record(
     const std::vector<int>& cell_owned_edges,
     const std::vector<int>* extra_edges,
-    const std::vector<RoadSegment>& segments,
+    const std::unordered_map<int, RoadSegment>& segments,
     int cell_record_idx,
     std::vector<int>& edge_attr_frame_offsets,
     std::vector<int>& base_edge_attr_prefix,
@@ -2824,7 +2993,7 @@ std::vector<std::uint8_t> build_cell_attribute_record(
     std::string def_country = cfg.default_country;
 
     for (int ei : cell_owned_edges) {
-        const auto& s = segments[ei];
+        const auto& s = segments.at(ei);
         collect_names(s, house_ranges.find(ei) != house_ranges.end());
         if (!s.state.empty()) def_state = s.state;
         if (!s.county.empty()) def_county = s.county;
@@ -2832,7 +3001,7 @@ std::vector<std::uint8_t> build_cell_attribute_record(
     }
     if (extra_edges != nullptr) {
         for (int bei : *extra_edges) {
-            const auto& s = segments[bei];
+            const auto& s = segments.at(bei);
             collect_names(s, house_ranges.find(bei) != house_ranges.end());
             if (!s.state.empty()) def_state = s.state;
             if (!s.county.empty()) def_county = s.county;
@@ -2864,13 +3033,13 @@ std::vector<std::uint8_t> build_cell_attribute_record(
 
     std::vector<int> cell_admin_idx(cell_owned_edges.size());
     for (std::size_t k = 0; k < cell_owned_edges.size(); ++k) {
-        cell_admin_idx[k] = reg_admin(segments[cell_owned_edges[k]]);
+        cell_admin_idx[k] = reg_admin(segments.at(cell_owned_edges[k]));
     }
     std::vector<int> extra_admin_idx;
     if (extra_edges != nullptr) {
         extra_admin_idx.resize(extra_edges->size());
         for (std::size_t k = 0; k < extra_edges->size(); ++k) {
-            extra_admin_idx[k] = reg_admin(segments[(*extra_edges)[k]]);
+            extra_admin_idx[k] = reg_admin(segments.at((*extra_edges)[k]));
         }
     }
     if (admin_specs.empty()) {
@@ -3012,7 +3181,7 @@ std::vector<std::uint8_t> build_cell_attribute_record(
         const SegmentHouseRange* hr = nullptr;
         auto hit = house_ranges.find(ei);
         if (hit != house_ranges.end()) hr = &hit->second;
-        int off = write_frame(segments[ei], hr, cell_admin_idx[k]);
+        int off = write_frame(segments.at(ei), hr, cell_admin_idx[k]);
         edge_attr_frame_offsets[k] = off;
         base_edge_attr_prefix[ei] = off;
     }
@@ -3022,7 +3191,7 @@ std::vector<std::uint8_t> build_cell_attribute_record(
             const SegmentHouseRange* hr = nullptr;
             auto hit = house_ranges.find(bei);
             if (hit != house_ranges.end()) hr = &hit->second;
-            int off = write_frame(segments[bei], hr, extra_admin_idx[k]);
+            int off = write_frame(segments.at(bei), hr, extra_admin_idx[k]);
             std::uint64_t key = (static_cast<std::uint64_t>(cell_record_idx) << 32) | static_cast<std::uint32_t>(bei);
             cross_cell_attr_prefix[key] = off;
         }
@@ -3035,7 +3204,7 @@ std::vector<std::uint8_t> build_cell_shapes_points_record(
     const CellBucket& cell,
     const std::vector<int>& cell_owned_edges,
     const std::vector<int>& edge_attr_frame_offsets,
-    const std::vector<RoadSegment>& segments,
+    const std::unordered_map<int, RoadSegment>& segments,
     const EdgeCache& edge_cache) {
     std::unordered_map<std::uint64_t, int> pool_idx_map;
     std::vector<std::pair<std::int32_t, std::int32_t>> pool_dxdy;
@@ -3056,7 +3225,7 @@ std::vector<std::uint8_t> build_cell_shapes_points_record(
     }
 
     for (int ei : cell_owned_edges) {
-        auto pts = edge_cache.oriented_points(ei, segments[ei].points);
+        auto pts = edge_cache.oriented_points(ei, segments.at(ei).points);
         FixedPoint pN = pts.back();
         std::uint64_t pk = pk_of(pN.lat_e5, pN.lon_e5);
         if (pool_idx_map.find(pk) == pool_idx_map.end()) {
@@ -3092,7 +3261,7 @@ std::vector<std::uint8_t> build_cell_shapes_points_record(
         for (int p = h_start; p < h_end; ++p) {
             int own_idx = p - h_start;
             int ei = edge_cache.node_owned_edges[p];
-            auto pts = edge_cache.oriented_points(ei, segments[ei].points);
+            auto pts = edge_cache.oriented_points(ei, segments.at(ei).points);
             FixedPoint p0 = pts.front();
             FixedPoint pN = pts.back();
             int idx_n = pool_idx_map[pk_of(pN.lat_e5, pN.lon_e5)];
@@ -3196,10 +3365,17 @@ LmoreCompiler::Result LmoreCompiler::build_to_directory(
 
     // Stream road segments and address points tile-by-tile
     int num_buckets = std::max(1, osm_data.summary.num_buckets);
-    std::vector<RoadSegment> segments;
-    if (osm_data.summary.road_segments > 0) {
-        segments.reserve(static_cast<std::size_t>(osm_data.summary.road_segments));
-    }
+    std::size_t est_segs = osm_data.summary.road_segments > 0
+        ? static_cast<std::size_t>(osm_data.summary.road_segments) : 0;
+    SegmentStore seg_store(work_path / "lmore_segments.bin", est_segs);
+    NodeTable node_table(std::min<std::size_t>(est_segs + 16, 1u << 20));
+    EdgeCache edge_cache;
+    edge_cache.reserve_for_streaming(est_segs, &node_table);
+
+    std::vector<std::string> speeds;
+    std::unordered_set<std::string> seen_speeds;
+    std::vector<RouteShield> shields;
+    std::unordered_map<std::int64_t, std::vector<int>> way_to_edges;
 
     std::unordered_map<int, std::vector<int>> left_nums_by_seg;
     std::unordered_map<int, std::vector<int>> right_nums_by_seg;
@@ -3212,7 +3388,7 @@ LmoreCompiler::Result LmoreCompiler::build_to_directory(
         }
         if (bucket_roads.empty()) continue;
 
-        int base_ei = static_cast<int>(segments.size());
+        int base_ei = seg_store.count();
 
         std::vector<AddressPoint> bucket_addrs;
         std::string apath = osm_data.addr_bucket_path(b);
@@ -3273,68 +3449,53 @@ LmoreCompiler::Result LmoreCompiler::build_to_directory(
             }
         }
 
-        for (auto& r : bucket_roads) {
-            segments.push_back(std::move(r));
+        for (const auto& seg : bucket_roads) {
+            int kph = seg.speed_limit_kph > 0 ? static_cast<int>(seg.speed_limit_kph) : 45;
+            std::string sp = std::to_string(kph) + "%VD=1";
+            if (seen_speeds.insert(sp).second) speeds.push_back(sp);
+
+            if (!seg.ref.empty()) {
+                auto sh = classify_route_ref(seg.ref);
+                shields.insert(shields.end(), sh.begin(), sh.end());
+            }
+
+            if (seg.points.size() < 2) {
+                throw std::runtime_error("RoadSegment has fewer than 2 points");
+            }
+            FixedPoint p0 = seg.points.front();
+            FixedPoint pN = seg.points.back();
+            int s_idx = node_table.get_or_add(seg.start_node_id, p0.lat_e5, p0.lon_e5);
+            int e_idx = node_table.get_or_add(seg.end_node_id, pN.lat_e5, pN.lon_e5);
+
+            std::uint8_t b1 = seg.attr_b1;
+            if (b1 == 0 && seg.speed_class != 0) {
+                int prio = (seg.road_type <= 1) ? 1 : (seg.road_type <= 3 ? 2 : (seg.road_type == 4 ? 3 : 4));
+                b1 = static_cast<std::uint8_t>((seg.speed_class & 0x0Fu) | ((prio & 0x07u) << 4));
+            }
+            std::uint8_t b2 = seg.attr_b2;
+            if (b2 == 0) {
+                b2 = static_cast<std::uint8_t>((seg.road_type & 0x0Fu) | ((seg.form_of_way & 0x0Fu) << 4));
+            }
+            int ei = seg_store.append(seg);
+            edge_cache.push_edge(
+                s_idx, e_idx, compute_segment_length_m(seg.points), b1, b2,
+                dir_flags_from_segment(seg.flags),
+                static_cast<std::int16_t>(std::clamp(kph, 0, 32767)));
+            if (p0.lat_e5 != node_table.lat_e5[s_idx] || p0.lon_e5 != node_table.lon_e5[s_idx] ||
+                pN.lat_e5 != node_table.lat_e5[e_idx] || pN.lon_e5 != node_table.lon_e5[e_idx]) {
+                edge_cache.endpoint_overrides[ei] = {p0.lat_e5, p0.lon_e5, pN.lat_e5, pN.lon_e5};
+            }
+
+            if (restricted_way_ids.find(seg.osm_way_id) != restricted_way_ids.end()) {
+                way_to_edges[seg.osm_way_id].push_back(ei);
+            }
         }
     }
+    seg_store.finish_writes();
 
-    if (segments.empty()) {
+    const int seg_count = seg_store.count();
+    if (seg_count == 0) {
         throw std::runtime_error("Cannot build Lmore dataset with 0 road segments");
-    }
-
-    const int seg_count = static_cast<int>(segments.size());
-    NodeTable node_table(std::min<std::size_t>(seg_count + 16, 1u << 20));
-    EdgeCache edge_cache;
-    edge_cache.init(seg_count, &node_table);
-
-    std::vector<std::string> speeds;
-    std::unordered_set<std::string> seen_speeds;
-    std::vector<RouteShield> shields;
-    std::unordered_map<std::int64_t, std::vector<int>> way_to_edges;
-
-    for (int ei = 0; ei < seg_count; ++ei) {
-        const auto& seg = segments[ei];
-        int kph = seg.speed_limit_kph > 0 ? static_cast<int>(seg.speed_limit_kph) : 45;
-        std::string sp = std::to_string(kph) + "%VD=1";
-        if (seen_speeds.insert(sp).second) speeds.push_back(sp);
-
-        if (!seg.ref.empty()) {
-            auto sh = classify_route_ref(seg.ref);
-            shields.insert(shields.end(), sh.begin(), sh.end());
-        }
-
-        if (seg.points.size() < 2) {
-            throw std::runtime_error("RoadSegment has fewer than 2 points");
-        }
-        FixedPoint p0 = seg.points.front();
-        FixedPoint pN = seg.points.back();
-        int s_idx = node_table.get_or_add(seg.start_node_id, p0.lat_e5, p0.lon_e5);
-        int e_idx = node_table.get_or_add(seg.end_node_id, pN.lat_e5, pN.lon_e5);
-        if (p0.lat_e5 != node_table.lat_e5[s_idx] || p0.lon_e5 != node_table.lon_e5[s_idx] ||
-            pN.lat_e5 != node_table.lat_e5[e_idx] || pN.lon_e5 != node_table.lon_e5[e_idx]) {
-            edge_cache.endpoint_overrides[ei] = {p0.lat_e5, p0.lon_e5, pN.lat_e5, pN.lon_e5};
-        }
-        edge_cache.start_node_idx[ei] = s_idx;
-        edge_cache.end_node_idx[ei] = e_idx;
-        edge_cache.length_metres[ei] = compute_segment_length_m(seg.points);
-
-        std::uint8_t b1 = seg.attr_b1;
-        if (b1 == 0 && seg.speed_class != 0) {
-            int prio = (seg.road_type <= 1) ? 1 : (seg.road_type <= 3 ? 2 : (seg.road_type == 4 ? 3 : 4));
-            b1 = static_cast<std::uint8_t>((seg.speed_class & 0x0Fu) | ((prio & 0x07u) << 4));
-        }
-        std::uint8_t b2 = seg.attr_b2;
-        if (b2 == 0) {
-            b2 = static_cast<std::uint8_t>((seg.road_type & 0x0Fu) | ((seg.form_of_way & 0x0Fu) << 4));
-        }
-        edge_cache.attr_b1[ei] = b1;
-        edge_cache.attr_b2[ei] = b2;
-        edge_cache.dir_flags[ei] = dir_flags_from_segment(seg.flags);
-        edge_cache.max_speed_kph[ei] = static_cast<std::int16_t>(std::clamp(kph, 0, 32767));
-
-        if (restricted_way_ids.find(seg.osm_way_id) != restricted_way_ids.end()) {
-            way_to_edges[seg.osm_way_id].push_back(ei);
-        }
     }
 
     BuiltCommonData common_data = build_common_data(profile, speeds, shields);
@@ -3581,15 +3742,27 @@ LmoreCompiler::Result LmoreCompiler::build_to_directory(
 
         const auto* extra_ptr = extra_attr_edges_by_cell[cell.record_idx].empty()
             ? nullptr : &extra_attr_edges_by_cell[cell.record_idx];
+        std::unordered_map<int, RoadSegment> cell_segs;
+        cell_segs.reserve(cell_owned_edges.size() + (extra_ptr ? extra_ptr->size() : 0));
+        for (int ei : cell_owned_edges) {
+            cell_segs.emplace(ei, seg_store.get(ei));
+        }
+        if (extra_ptr != nullptr) {
+            for (int bei : *extra_ptr) {
+                if (cell_segs.find(bei) == cell_segs.end()) {
+                    cell_segs.emplace(bei, seg_store.get(bei));
+                }
+            }
+        }
         auto attr_zlib = build_cell_attribute_record(
-            cell_owned_edges, extra_ptr, segments, cell.record_idx,
+            cell_owned_edges, extra_ptr, cell_segs, cell.record_idx,
             edge_attr_frame_offsets, base_edge_attr_prefix, cross_cell_attr_prefix,
             house_ranges, profile, cfg, common_data, huff_tables);
         std::uint64_t attr_off = shapes_attr_out.position();
         shapes_attr_out.write_vec(attr_zlib);
 
         auto shapes_rec = build_cell_shapes_points_record(
-            cell, cell_owned_edges, edge_attr_frame_offsets, segments, edge_cache);
+            cell, cell_owned_edges, edge_attr_frame_offsets, cell_segs, edge_cache);
         std::uint64_t shapes_off = shapes_pts_out.position();
         shapes_pts_out.write_vec(shapes_rec);
 
@@ -3618,7 +3791,7 @@ LmoreCompiler::Result LmoreCompiler::build_to_directory(
                 int attr_prefix = edge_attr_frame_offsets[cell_seg_cur++];
                 int len_m = edge_cache.length_metres[ei];
                 max_out_m = std::max(max_out_m, len_m);
-                auto pts = edge_cache.oriented_points(ei, segments[ei].points);
+                auto pts = edge_cache.oriented_points(ei, cell_segs.at(ei).points);
                 int owner_b = bearing7(pts.front(), pts[1]);
                 int opp_b = bearing7(pts.back(), pts[pts.size() - 2]);
 
@@ -3713,7 +3886,7 @@ LmoreCompiler::Result LmoreCompiler::build_to_directory(
         std::vector<FixedPoint> pts;
         std::int64_t expected_prev = node_table.node_ids[fwd ? e.start_node_idx : e.end_node_idx];
         for_each_base_edge(ch_plan.all_edges, edge_vec_idx, fwd, [&](int bei) {
-            const auto& seg = segments[bei];
+            RoadSegment seg = seg_store.get(bei);
             if (seg.start_node_id != expected_prev) {
                 for (auto it = seg.points.rbegin(); it != seg.points.rend(); ++it) {
                     if (pts.empty() || pts.back().lat_e5 != it->lat_e5 || pts.back().lon_e5 != it->lon_e5) {
@@ -3738,16 +3911,18 @@ LmoreCompiler::Result LmoreCompiler::build_to_directory(
         int first_bei = first_or_last_base_edge(ch_plan.all_edges, edge_vec_idx, fwd, true);
         int last_bei = first_or_last_base_edge(ch_plan.all_edges, edge_vec_idx, fwd, false);
         std::int64_t exp_start = node_table.node_ids[fwd ? e.start_node_idx : e.end_node_idx];
-        const auto& fpts = segments[first_bei].points;
-        bool first_fwd = (segments[first_bei].start_node_id == exp_start);
+        RoadSegment fseg = seg_store.get(first_bei);
+        const auto& fpts = fseg.points;
+        bool first_fwd = (fseg.start_node_id == exp_start);
         if (fpts.size() >= 2) {
             FixedPoint a0 = first_fwd ? fpts.front() : fpts.back();
             FixedPoint a1 = first_fwd ? fpts[1] : fpts[fpts.size() - 2];
             if (a0.lat_e5 != a1.lat_e5 || a0.lon_e5 != a1.lon_e5) {
-                const auto& lpts = segments[last_bei].points;
+                RoadSegment lseg = (last_bei == first_bei) ? fseg : seg_store.get(last_bei);
+                const auto& lpts = lseg.points;
                 if (lpts.size() >= 2) {
                     std::int64_t exp_end = node_table.node_ids[fwd ? e.end_node_idx : e.start_node_idx];
-                    bool last_fwd = (segments[last_bei].end_node_id == exp_end);
+                    bool last_fwd = (lseg.end_node_id == exp_end);
                     FixedPoint bN = last_fwd ? lpts.back() : lpts.front();
                     FixedPoint bPrev = last_fwd ? lpts[lpts.size() - 2] : lpts[1];
                     if (bN.lat_e5 != bPrev.lat_e5 || bN.lon_e5 != bPrev.lon_e5) {
