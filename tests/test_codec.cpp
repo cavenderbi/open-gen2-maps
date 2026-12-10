@@ -84,6 +84,12 @@ TEST(CodecTest, QuadtreeCode) {
     std::uint32_t t1 = QuadtreeCode::coarse_tile_id(3577960, -7863820, 8);
     std::uint32_t t2 = QuadtreeCode::coarse_tile_id(3578000, -7863800, 8);
     EXPECT_EQ(t1, t2);
+
+    // High-latitude / antimeridian coordinates must clamp cleanly instead of throwing
+    QuadtreeCode arctic = QuadtreeCode::encode(89.5, -180.0, 14);
+    EXPECT_EQ(arctic.depth(), 14);
+    QuadtreeCode antarctic = QuadtreeCode::encode(-89.5, 180.0, 14);
+    EXPECT_EQ(antarctic.depth(), 14);
     EXPECT_LT(t1, 65536u);
 }
 

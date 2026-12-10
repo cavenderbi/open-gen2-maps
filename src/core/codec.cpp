@@ -388,12 +388,10 @@ QuadtreeCode QuadtreeCode::encode(double lat_deg, double lon_deg, int depth) {
     if (depth < 0 || depth > kMaxQuadtreeDepth) {
         throw std::invalid_argument("Quadtree depth out of range [0, 26]");
     }
-    double y = mercator_forward_y(lat_deg);
-    double x = mercator_forward_x(lon_deg);
-    if (std::abs(x) > static_cast<double>(kWebMercatorBound) ||
-        std::abs(y) > static_cast<double>(kWebMercatorBound)) {
-        throw std::invalid_argument("Coordinate outside Web Mercator world square");
-    }
+    double clamped_lat = std::clamp(lat_deg, -85.051128, 85.051128);
+    double clamped_lon = std::clamp(lon_deg, -180.0, 180.0);
+    double y = std::clamp(mercator_forward_y(clamped_lat), -static_cast<double>(kWebMercatorBound), static_cast<double>(kWebMercatorBound));
+    double x = std::clamp(mercator_forward_x(clamped_lon), -static_cast<double>(kWebMercatorBound), static_cast<double>(kWebMercatorBound));
     std::int64_t lo_lat = -kWebMercatorBound, hi_lat = kWebMercatorBound;
     std::int64_t lo_lon = -kWebMercatorBound, hi_lon = kWebMercatorBound;
     std::int64_t lat_i = std::llround(y);
