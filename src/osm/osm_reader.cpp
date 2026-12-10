@@ -1,0 +1,1736 @@
+#include "osm2sync/osm_reader.hpp"
+#include "osm2sync/codec.hpp"
+#include "osm2sync/routing_semantics.hpp"
+#include "osm2sync/tile_spiller.hpp"
+
+#include <osmium/handler.hpp>
+#include <osmium/io/pbf_input.hpp>
+#include <osmium/visitor.hpp>
+
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <limits>
+#include <stdexcept>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace osm2sync {
+
+namespace {
+
+constexpr int kPlaceFallbackMaxDistE5 = 15000;
+constexpr std::int32_t kGridCellSizeE5 = 50000; // 0.5 deg
+
+std::string trim_str(const std::string& s) {
+    std::size_t a = 0;
+    while (a < s.size() && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
+    std::size_t b = s.size();
+    while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
+    return s.substr(a, b - a);
+}
+
+std::string collapse_spaces(const std::string& s) {
+    std::string t = trim_str(s);
+    if (t.empty()) return "";
+    std::string out;
+    out.reserve(t.size());
+    bool prev_space = false;
+    for (unsigned char c : t) {
+        if (std::isspace(c)) {
+            if (!prev_space) {
+                out.push_back(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push_back(static_cast<char>(c));
+            prev_space = false;
+        }
+    }
+    return out;
+}
+
+std::string to_upper_ascii(std::string s) {
+    for (char& c : s) {
+        c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    }
+    return s;
+}
+
+std::int32_t round_e5(double deg) {
+    return static_cast<std::int32_t>(std::llround(deg * 100000.0));
+}
+
+bool fp_eq(const FixedPoint& a, const FixedPoint& b) {
+    return a.lat_e5 == b.lat_e5 && a.lon_e5 == b.lon_e5;
+}
+
+std::uint64_t grid_key(std::int32_t lat_cell, std::int32_t lon_cell) {
+    return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(lat_cell)) << 32) |
+           static_cast<std::uint32_t>(lon_cell);
+}
+
+std::int32_t cell_coord(std::int32_t v) {
+    return v >= 0 ? (v / kGridCellSizeE5) : ((v - kGridCellSizeE5 + 1) / kGridCellSizeE5);
+}
+
+bool point_in_ring(std::int32_t lat_e5, std::int32_t lon_e5, const std::vector<FixedPoint>& ring) {
+    if (ring.size() < 3) return false;
+    bool inside = false;
+    const double px = static_cast<double>(lon_e5);
+    const double py = static_cast<double>(lat_e5);
+    std::size_t n = ring.size();
+    for (std::size_t i = 0, j = n - 1; i < n; j = i++) {
+        const double xi = static_cast<double>(ring[i].lon_e5);
+        const double yi = static_cast<double>(ring[i].lat_e5);
+        const double xj = static_cast<double>(ring[j].lon_e5);
+        const double yj = static_cast<double>(ring[j].lat_e5);
+        bool intersect = ((yi > py) != (yj > py)) &&
+                         (px < (xj - xi) * (py - yi) / (yj - yi) + xi);
+        if (intersect) {
+            inside = !inside;
+        }
+    }
+    return inside;
+}
+
+double ring_abs_area(const std::vector<FixedPoint>& ring) {
+    if (ring.size() < 3) return 0.0;
+    double area = 0.0;
+    std::size_t n = ring.size();
+    for (std::size_t i = 0, j = n - 1; i < n; j = i++) {
+        area += static_cast<double>(ring[j].lon_e5) * static_cast<double>(ring[i].lat_e5) -
+                static_cast<double>(ring[i].lon_e5) * static_cast<double>(ring[j].lat_e5);
+    }
+    return std::abs(area) * 0.5;
+}
+
+// ============================================================================
+// File-backed mmap NodeCoordStore (~16B/node on disk, bounded RAM, O(log block) lookup)
+// ============================================================================
+
+struct NodeEntry {
+    std::int64_t id;
+    std::int32_t lat_e5;
+    std::int32_t lon_e5;
+};
+static_assert(sizeof(NodeEntry) == 16, "NodeEntry must be 16 bytes");
+
+class MmapNodeStore {
+public:
+    explicit MmapNodeStore(const std::string& path) : path_(path) {
+        out_.open(path_, std::ios::binary | std::ios::trunc);
+        if (!out_) {
+            throw std::runtime_error("Cannot open node store file: " + path_);
+        }
+        buf_.reserve(kWriteBufEntries);
+    }
+
+    ~MmapNodeStore() {
+        close_mmap();
+        std::error_code ec;
+        std::filesystem::remove(path_, ec);
+    }
+
+    MmapNodeStore(const MmapNodeStore&) = delete;
+    MmapNodeStore& operator=(const MmapNodeStore&) = delete;
+
+    void put(std::int64_t id, std::int32_t lat_e5, std::int32_t lon_e5) {
+        if (count_ > 0 && id < prev_id_) {
+            needs_sort_ = true;
+        }
+        prev_id_ = id;
+        buf_.push_back(NodeEntry{id, lat_e5, lon_e5});
+        ++count_;
+        if (buf_.size() >= kWriteBufEntries) {
+            flush_buf();
+        }
+    }
+
+    void finish_writes() {
+        flush_buf();
+        out_.close();
+        if (count_ == 0) {
+            return;
+        }
+        int prot = needs_sort_ ? (PROT_READ | PROT_WRITE) : PROT_READ;
+        int flags = MAP_SHARED;
+        int open_flags = needs_sort_ ? O_RDWR : O_RDONLY;
+        fd_ = ::open(path_.c_str(), open_flags);
+        if (fd_ < 0) {
+            throw std::runtime_error("Failed to open node store for mmap: " + path_);
+        }
+        mapped_bytes_ = count_ * sizeof(NodeEntry);
+        void* p = ::mmap(nullptr, mapped_bytes_, prot, flags, fd_, 0);
+        if (p == MAP_FAILED) {
+            ::close(fd_);
+            fd_ = -1;
+            throw std::runtime_error("mmap failed for node store");
+        }
+        entries_ = static_cast<NodeEntry*>(p);
+        if (needs_sort_) {
+            std::sort(entries_, entries_ + count_,
+                      [](const NodeEntry& a, const NodeEntry& b) { return a.id < b.id; });
+        }
+        ::madvise(entries_, mapped_bytes_, MADV_RANDOM);
+
+        // Build sparse block index (every kBlockSize entries) for fast lookup
+        sample_ids_.reserve((count_ + kBlockSize - 1) / kBlockSize);
+        for (std::size_t i = 0; i < count_; i += kBlockSize) {
+            sample_ids_.push_back(entries_[i].id);
+        }
+    }
+
+    bool get(std::int64_t id, FixedPoint& out) const {
+        if (count_ == 0 || !entries_) return false;
+        auto it = std::upper_bound(sample_ids_.begin(), sample_ids_.end(), id);
+        std::size_t block = (it == sample_ids_.begin()) ? 0 : static_cast<std::size_t>(it - sample_ids_.begin() - 1);
+        std::size_t lo = block * kBlockSize;
+        std::size_t hi = std::min(count_, lo + kBlockSize);
+        const NodeEntry* res = std::lower_bound(
+            entries_ + lo, entries_ + hi, id,
+            [](const NodeEntry& e, std::int64_t key) { return e.id < key; });
+        if (res != entries_ + hi && res->id == id) {
+            out.lat_e5 = res->lat_e5;
+            out.lon_e5 = res->lon_e5;
+            return true;
+        }
+        return false;
+    }
+
+private:
+    static constexpr std::size_t kWriteBufEntries = 65536; // 1 MB
+    static constexpr std::size_t kBlockSize = 4096;
+
+    void flush_buf() {
+        if (!buf_.empty()) {
+            out_.write(reinterpret_cast<const char*>(buf_.data()),
+                       static_cast<std::streamsize>(buf_.size() * sizeof(NodeEntry)));
+            buf_.clear();
+        }
+    }
+
+    void close_mmap() {
+        if (entries_) {
+            ::munmap(entries_, mapped_bytes_);
+            entries_ = nullptr;
+            mapped_bytes_ = 0;
+        }
+        if (fd_ >= 0) {
+            ::close(fd_);
+            fd_ = -1;
+        }
+    }
+
+    std::string path_;
+    std::ofstream out_;
+    std::vector<NodeEntry> buf_;
+    std::int64_t prev_id_ = std::numeric_limits<std::int64_t>::min();
+    std::size_t count_ = 0;
+    bool needs_sort_ = false;
+
+    int fd_ = -1;
+    NodeEntry* entries_ = nullptr;
+    std::size_t mapped_bytes_ = 0;
+    std::vector<std::int64_t> sample_ids_;
+};
+
+// ============================================================================
+// Ring merger for multipolygons
+// ============================================================================
+
+std::vector<std::vector<FixedPoint>> merge_rings(std::vector<std::vector<FixedPoint>> open_ways) {
+    std::vector<std::vector<FixedPoint>> rings;
+    std::vector<std::vector<FixedPoint>> pending;
+    pending.reserve(open_ways.size());
+
+    for (auto& w : open_ways) {
+        if (w.size() < 2) continue;
+        if (w.size() >= 4 && fp_eq(w.front(), w.back())) {
+            rings.push_back(std::move(w));
+        } else {
+            pending.push_back(std::move(w));
+        }
+    }
+
+    std::vector<bool> used(pending.size(), false);
+    for (std::size_t i = 0; i < pending.size(); ++i) {
+        if (used[i]) continue;
+        used[i] = true;
+        std::vector<FixedPoint> chain = std::move(pending[i]);
+        bool progress = true;
+        while (progress && !fp_eq(chain.front(), chain.back())) {
+            progress = false;
+            for (std::size_t j = 0; j < pending.size(); ++j) {
+                if (used[j]) continue;
+                const auto& cand = pending[j];
+                if (fp_eq(chain.back(), cand.front())) {
+                    chain.insert(chain.end(), cand.begin() + 1, cand.end());
+                    used[j] = true;
+                    progress = true;
+                    break;
+                } else if (fp_eq(chain.back(), cand.back())) {
+                    for (std::size_t k = cand.size() - 1; k-- > 0;) {
+                        chain.push_back(cand[k]);
+                    }
+                    used[j] = true;
+                    progress = true;
+                    break;
+                } else if (fp_eq(chain.front(), cand.back())) {
+                    std::vector<FixedPoint> merged;
+                    merged.reserve(cand.size() + chain.size() - 1);
+                    merged.insert(merged.end(), cand.begin(), cand.end() - 1);
+                    merged.insert(merged.end(), chain.begin(), chain.end());
+                    chain = std::move(merged);
+                    used[j] = true;
+                    progress = true;
+                    break;
+                } else if (fp_eq(chain.front(), cand.front())) {
+                    std::vector<FixedPoint> merged;
+                    merged.reserve(cand.size() + chain.size() - 1);
+                    for (std::size_t k = cand.size(); k-- > 1;) {
+                        merged.push_back(cand[k]);
+                    }
+                    merged.insert(merged.end(), chain.begin(), chain.end());
+                    chain = std::move(merged);
+                    used[j] = true;
+                    progress = true;
+                    break;
+                }
+            }
+        }
+        if (chain.size() >= 4 && fp_eq(chain.front(), chain.back())) {
+            rings.push_back(std::move(chain));
+        }
+    }
+    return rings;
+}
+
+// ============================================================================
+// Tag / OSM classification helpers
+// ============================================================================
+
+using TagMap = std::unordered_map<std::string, std::string>;
+
+TagMap extract_tags(const osmium::TagList& tl) {
+    TagMap m;
+    m.reserve(tl.size() * 2 + 1);
+    for (const auto& t : tl) {
+        m.emplace(t.key(), t.value());
+    }
+    return m;
+}
+
+const std::string& get_tag_or_empty(const TagMap& tags, const char* key) {
+    static const std::string kEmpty;
+    auto it = tags.find(key);
+    return it == tags.end() ? kEmpty : it->second;
+}
+
+std::string first_non_empty(const TagMap& tags, const char* k1, const char* k2) {
+    const std::string& v1 = get_tag_or_empty(tags, k1);
+    if (!v1.empty()) return v1;
+    return get_tag_or_empty(tags, k2);
+}
+
+int area_style(const TagMap& tags) {
+    const std::string& natural = get_tag_or_empty(tags, "natural");
+    const std::string& waterway = get_tag_or_empty(tags, "waterway");
+    const std::string& landuse = get_tag_or_empty(tags, "landuse");
+    const std::string& leisure = get_tag_or_empty(tags, "leisure");
+    if (natural == "water" || waterway == "riverbank" || waterway == "water" || landuse == "reservoir") {
+        return 93;
+    }
+    if (landuse == "forest" || natural == "wood" || landuse == "grass" ||
+        landuse == "meadow" || leisure == "park" || leisure == "garden" || leisure == "golf_course") {
+        return 103;
+    }
+    const std::string& building = get_tag_or_empty(tags, "building");
+    if (!building.empty() && building != "no") {
+        return 177;
+    }
+    return -1;
+}
+
+int minimap_road_style(const std::string& hw) {
+    if (hw == "motorway") return 0;
+    if (hw == "trunk") return 1;
+    if (hw == "motorway_link" || hw == "trunk_link") return 2;
+    if (hw == "primary") return 3;
+    if (hw == "secondary") return 4;
+    if (hw == "primary_link" || hw == "secondary_link" || hw == "tertiary_link") return 5;
+    if (hw == "tertiary" || hw == "unclassified" || hw == "residential" || hw == "living_street") return 6;
+    if (hw == "service") return 8;
+    return -1;
+}
+
+int place_minimap_style(const std::string& place) {
+    if (place == "city") return 68;
+    if (place == "town") return 69;
+    if (place == "suburb") return 71;
+    if (place == "village") return 73;
+    return -1;
+}
+
+int place_fallback_rank(const std::string& place) {
+    if (place == "city") return 0;
+    if (place == "town") return 1;
+    if (place == "village") return 2;
+    if (place == "suburb") return 3;
+    if (place == "hamlet") return 4;
+    return -1;
+}
+
+bool is_non_navigable_poi_val(const std::string& v) {
+    return v == "bench" || v == "waste_basket" || v == "recycling" || v == "vending_machine" ||
+           v == "post_box" || v == "bicycle_parking" || v == "drinking_water" ||
+           v == "picnic_table" || v == "bbq" || v == "clock" || v == "dog_bin" || v == "hunting_stand";
+}
+
+bool detect_poi_category(const TagMap& tags, std::string& cat_key, std::string& cat_val) {
+    const std::string& amenity = get_tag_or_empty(tags, "amenity");
+    if (!amenity.empty() && is_non_navigable_poi_val(amenity)) {
+        return false;
+    }
+    const std::string& leisure = get_tag_or_empty(tags, "leisure");
+    if (!leisure.empty() && is_non_navigable_poi_val(leisure)) {
+        return false;
+    }
+    static constexpr const char* kPoiKeys[] = {
+        "amenity", "shop", "tourism", "leisure", "historic", "healthcare", "office", "craft"
+    };
+    for (const char* k : kPoiKeys) {
+        const std::string& v = get_tag_or_empty(tags, k);
+        if (!v.empty()) {
+            cat_key = k;
+            cat_val = v;
+            return true;
+        }
+    }
+    return false;
+}
+
+int parse_house_number(const std::string& raw) {
+    std::string s = trim_str(raw);
+    if (s.empty()) return -1;
+    std::size_t i = 0;
+    while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]))) {
+        ++i;
+    }
+    if (i == 0) return -1;
+    try {
+        int val = std::stoi(s.substr(0, i));
+        return (val >= 1 && val <= 65535) ? val : -1;
+    } catch (...) {
+        return -1;
+    }
+}
+
+bool is_digits(const std::string& s, std::size_t off, std::size_t len) {
+    if (off + len > s.size()) return false;
+    for (std::size_t i = 0; i < len; ++i) {
+        if (!std::isdigit(static_cast<unsigned char>(s[off + i]))) return false;
+    }
+    return true;
+}
+
+std::string normalize_postcode(const std::string& raw, const std::string& norm_country) {
+    std::string s = to_upper_ascii(trim_str(raw));
+    if (s.empty()) return "";
+    if (norm_country == "USA") {
+        if (s.size() >= 5 && is_digits(s, 0, 5)) {
+            if (s.size() == 5) return s;
+            if (s[5] == '-' && s.size() == 10 && is_digits(s, 6, 4)) {
+                return s.substr(0, 5);
+            }
+        }
+        return "";
+    }
+    if (s.size() < 2 || s.size() > 16) return "";
+    for (char c : s) {
+        if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || c == ' ' || c == '-')) {
+            return "";
+        }
+    }
+    return s;
+}
+
+std::string normalize_postcode_list(const std::string& raw, const std::string& norm_country) {
+    if (raw.empty()) return "";
+    std::string out;
+    std::size_t start = 0;
+    while (start <= raw.size()) {
+        std::size_t semi = raw.find(';', start);
+        std::string tok = (semi == std::string::npos) ? raw.substr(start) : raw.substr(start, semi - start);
+        std::string norm = normalize_postcode(tok, norm_country);
+        if (!norm.empty()) {
+            if (!out.empty()) out.push_back(';');
+            out += norm;
+        }
+        if (semi == std::string::npos) break;
+        start = semi + 1;
+    }
+    return out;
+}
+
+std::string normalize_route_relation_ref(const std::string& network, const std::string& ref) {
+    std::string r = trim_str(ref);
+    if (r.empty()) return "";
+    std::string net_up = to_upper_ascii(network);
+    std::string r_up = to_upper_ascii(r);
+    if (net_up == "US:I" && r_up.rfind("I ", 0) != 0) {
+        return "I " + r;
+    }
+    if (net_up == "US:US" && r_up.rfind("US ", 0) != 0) {
+        return "US " + r;
+    }
+    if (net_up.rfind("US:", 0) == 0 && net_up.size() == 5) {
+        std::string st = net_up.substr(3);
+        if (r_up.rfind(st + " ", 0) != 0) {
+            return st + " " + r;
+        }
+    }
+    return r;
+}
+
+std::string first_semicolon_token(const std::string& raw) {
+    std::size_t start = 0;
+    while (start <= raw.size()) {
+        std::size_t semi = raw.find(';', start);
+        std::string part = trim_str((semi == std::string::npos) ? raw.substr(start) : raw.substr(start, semi - start));
+        if (!part.empty()) return part;
+        if (semi == std::string::npos) break;
+        start = semi + 1;
+    }
+    return "";
+}
+
+std::string resolve_link_ref(const TagMap& tags) {
+    std::string dest = first_semicolon_token(get_tag_or_empty(tags, "destination"));
+    std::string dest_ref = first_semicolon_token(get_tag_or_empty(tags, "destination:ref"));
+    if (!dest.empty() && !dest_ref.empty()) {
+        return dest + " (" + dest_ref + ")";
+    }
+    if (!dest_ref.empty()) return dest_ref;
+    if (!dest.empty()) return dest;
+    std::string jref = trim_str(get_tag_or_empty(tags, "junction:ref"));
+    return jref.empty() ? "" : ("Exit " + jref);
+}
+
+FixedPoint centroid_of_points(const std::vector<FixedPoint>& pts) {
+    if (pts.empty()) return FixedPoint{0, 0};
+    std::size_t n = (pts.size() > 2 && fp_eq(pts.front(), pts.back())) ? pts.size() - 1 : pts.size();
+    std::int64_t sum_lat = 0;
+    std::int64_t sum_lon = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        sum_lat += pts[i].lat_e5;
+        sum_lon += pts[i].lon_e5;
+    }
+    return FixedPoint{
+        static_cast<std::int32_t>(std::llround(static_cast<double>(sum_lat) / static_cast<double>(n))),
+        static_cast<std::int32_t>(std::llround(static_cast<double>(sum_lon) / static_cast<double>(n)))
+    };
+}
+
+std::vector<FixedPoint> prune_collinear(const std::vector<FixedPoint>& pts, double max_perp_e5) {
+    std::size_t n = pts.size();
+    if (n <= 2) return pts;
+    std::vector<FixedPoint> out;
+    out.reserve(n);
+    out.push_back(pts[0]);
+    const double max_sq = max_perp_e5 * max_perp_e5;
+    for (std::size_t i = 1; i + 1 < n; ++i) {
+        const FixedPoint& a = out.back();
+        const FixedPoint& b = pts[i];
+        const FixedPoint& c = pts[i + 1];
+        double dx = static_cast<double>(c.lon_e5 - a.lon_e5);
+        double dy = static_cast<double>(c.lat_e5 - a.lat_e5);
+        double len_sq = dx * dx + dy * dy;
+        if (len_sq == 0.0) continue;
+        double cross = static_cast<double>(b.lon_e5 - a.lon_e5) * dy -
+                       static_cast<double>(b.lat_e5 - a.lat_e5) * dx;
+        if ((cross * cross) / len_sq > max_sq) {
+            out.push_back(b);
+        }
+    }
+    out.push_back(pts.back());
+    return out;
+}
+
+// Serialization helpers for temporary routable_ways_tmp.bin & addr_raw_tmp.bin
+template <typename T>
+void write_pod(std::ofstream& os, const T& v) {
+    os.write(reinterpret_cast<const char*>(&v), sizeof(T));
+}
+
+void write_str(std::ofstream& os, const std::string& s) {
+    std::uint32_t len = static_cast<std::uint32_t>(s.size());
+    write_pod(os, len);
+    if (len > 0) os.write(s.data(), static_cast<std::streamsize>(len));
+}
+
+template <typename T>
+bool read_pod(std::ifstream& is, T& v) {
+    return static_cast<bool>(is.read(reinterpret_cast<char*>(&v), sizeof(T)));
+}
+
+bool read_str(std::ifstream& is, std::string& s) {
+    std::uint32_t len = 0;
+    if (!read_pod(is, len)) return false;
+    s.resize(len);
+    if (len > 0 && !is.read(s.data(), static_cast<std::streamsize>(len))) return false;
+    return true;
+}
+
+struct RelMember {
+    char type; // 'n', 'w', 'r'
+    std::int64_t ref;
+    std::string role;
+};
+
+struct RelRecord {
+    std::int64_t id;
+    TagMap tags;
+    std::vector<RelMember> members;
+};
+
+} // namespace
+
+// ============================================================================
+// AdminSpatialIndex
+// ============================================================================
+
+struct AdminSpatialIndex::Impl {
+    struct SlabRing {
+        struct Edge {
+            double x0, y0, x1, y1;
+        };
+        std::vector<FixedPoint> pts;
+        std::int32_t min_lat = std::numeric_limits<std::int32_t>::max();
+        std::int32_t max_lat = std::numeric_limits<std::int32_t>::min();
+        std::int32_t min_lon = std::numeric_limits<std::int32_t>::max();
+        std::int32_t max_lon = std::numeric_limits<std::int32_t>::min();
+        static constexpr int kNumSlabs = 256;
+        std::vector<std::vector<Edge>> slabs;
+
+        void build_slabs() {
+            if (pts.size() <= 64 || max_lat <= min_lat) {
+                return;
+            }
+            slabs.assign(kNumSlabs, {});
+            double span = static_cast<double>(max_lat - min_lat);
+            std::size_t n = pts.size();
+            for (std::size_t i = 0, j = n - 1; i < n; j = i++) {
+                double y0 = static_cast<double>(pts[j].lat_e5);
+                double x0 = static_cast<double>(pts[j].lon_e5);
+                double y1 = static_cast<double>(pts[i].lat_e5);
+                double x1 = static_cast<double>(pts[i].lon_e5);
+                if (y0 == y1) continue;
+                double ymin = std::min(y0, y1);
+                double ymax = std::max(y0, y1);
+                int s0 = static_cast<int>(std::floor((ymin - min_lat) / span * kNumSlabs));
+                int s1 = static_cast<int>(std::floor((ymax - min_lat) / span * kNumSlabs));
+                s0 = std::clamp(s0, 0, kNumSlabs - 1);
+                s1 = std::clamp(s1, 0, kNumSlabs - 1);
+                Edge e{x0, y0, x1, y1};
+                for (int s = s0; s <= s1; ++s) {
+                    slabs[static_cast<std::size_t>(s)].push_back(e);
+                }
+            }
+        }
+
+        bool contains(std::int32_t lat_e5, std::int32_t lon_e5) const {
+            if (lat_e5 < min_lat || lat_e5 > max_lat || lon_e5 < min_lon || lon_e5 > max_lon) {
+                return false;
+            }
+            if (slabs.empty()) {
+                return point_in_ring(lat_e5, lon_e5, pts);
+            }
+            double span = static_cast<double>(max_lat - min_lat);
+            int s = static_cast<int>(std::floor((static_cast<double>(lat_e5) - min_lat) / span * kNumSlabs));
+            s = std::clamp(s, 0, kNumSlabs - 1);
+            const auto& edges = slabs[static_cast<std::size_t>(s)];
+            const double px = static_cast<double>(lon_e5);
+            const double py = static_cast<double>(lat_e5);
+            bool inside = false;
+            for (const auto& e : edges) {
+                if (((e.y1 > py) != (e.y0 > py)) &&
+                    (px < (e.x0 - e.x1) * (py - e.y1) / (e.y0 - e.y1) + e.x1)) {
+                    inside = !inside;
+                }
+            }
+            return inside;
+        }
+    };
+
+    struct BoundaryEntry {
+        int admin_level = 0;
+        std::string name;
+        std::string iso;
+        std::vector<SlabRing> outer_rings;
+        std::vector<SlabRing> inner_rings;
+        std::int32_t min_lat = std::numeric_limits<std::int32_t>::max();
+        std::int32_t max_lat = std::numeric_limits<std::int32_t>::min();
+        std::int32_t min_lon = std::numeric_limits<std::int32_t>::max();
+        std::int32_t max_lon = std::numeric_limits<std::int32_t>::min();
+        double area = 0.0;
+    };
+
+    struct PlaceEntry {
+        std::string name;
+        std::int32_t lat_e5 = 0;
+        std::int32_t lon_e5 = 0;
+        int rank = 0;
+    };
+
+    std::vector<BoundaryEntry> boundaries;
+    std::vector<PlaceEntry> places;
+    std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> boundary_grid;
+    std::vector<std::uint32_t> global_boundaries;
+    std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> place_grid;
+
+    bool point_in_boundary(std::int32_t lat_e5, std::int32_t lon_e5, const BoundaryEntry& b) const {
+        if (lat_e5 < b.min_lat || lat_e5 > b.max_lat || lon_e5 < b.min_lon || lon_e5 > b.max_lon) {
+            return false;
+        }
+        bool in_outer = false;
+        for (const auto& ring : b.outer_rings) {
+            if (ring.contains(lat_e5, lon_e5)) {
+                in_outer = true;
+                break;
+            }
+        }
+        if (!in_outer) return false;
+        for (const auto& ring : b.inner_rings) {
+            if (ring.contains(lat_e5, lon_e5)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    std::string fallback_place_city(std::int32_t lat_e5, std::int32_t lon_e5) const {
+        if (places.empty()) return "";
+        double cos_lat = std::cos(static_cast<double>(lat_e5) / 100000.0 * (3.14159265358979323846 / 180.0));
+        double cos_safe = std::max(0.2, cos_lat);
+        std::int32_t d_lon_win = static_cast<std::int32_t>(std::ceil(kPlaceFallbackMaxDistE5 / cos_safe));
+
+        std::int32_t c_lat0 = cell_coord(lat_e5 - kPlaceFallbackMaxDistE5);
+        std::int32_t c_lat1 = cell_coord(lat_e5 + kPlaceFallbackMaxDistE5);
+        std::int32_t c_lon0 = cell_coord(lon_e5 - d_lon_win);
+        std::int32_t c_lon1 = cell_coord(lon_e5 + d_lon_win);
+
+        double best_dist_sq = static_cast<double>(kPlaceFallbackMaxDistE5) * static_cast<double>(kPlaceFallbackMaxDistE5);
+        const PlaceEntry* best = nullptr;
+
+        for (std::int32_t clat = c_lat0; clat <= c_lat1; ++clat) {
+            for (std::int32_t clon = c_lon0; clon <= c_lon1; ++clon) {
+                auto it = place_grid.find(grid_key(clat, clon));
+                if (it == place_grid.end()) continue;
+                for (std::uint32_t idx : it->second) {
+                    const PlaceEntry& pn = places[idx];
+                    double d_lat = static_cast<double>(pn.lat_e5 - lat_e5);
+                    double d_lon = static_cast<double>(pn.lon_e5 - lon_e5) * cos_lat;
+                    double dist_sq = d_lat * d_lat + d_lon * d_lon;
+                    if (dist_sq < best_dist_sq ||
+                        (dist_sq == best_dist_sq && best != nullptr && pn.rank < best->rank)) {
+                        best_dist_sq = dist_sq;
+                        best = &pn;
+                    }
+                }
+            }
+        }
+        return best ? best->name : "";
+    }
+};
+
+AdminSpatialIndex::AdminSpatialIndex() : impl_(std::make_unique<Impl>()) {}
+AdminSpatialIndex::~AdminSpatialIndex() = default;
+AdminSpatialIndex::AdminSpatialIndex(AdminSpatialIndex&&) noexcept = default;
+AdminSpatialIndex& AdminSpatialIndex::operator=(AdminSpatialIndex&&) noexcept = default;
+
+void AdminSpatialIndex::add_boundary(
+    int admin_level,
+    const std::string& name,
+    const std::string& iso,
+    std::vector<std::vector<FixedPoint>> outer_rings,
+    std::vector<std::vector<FixedPoint>> inner_rings) {
+    if (outer_rings.empty()) return;
+    Impl::BoundaryEntry entry;
+    entry.admin_level = admin_level;
+    entry.name = collapse_spaces(name);
+    entry.iso = trim_str(iso);
+    auto make_slab_ring = [&](std::vector<FixedPoint>&& pts) {
+        Impl::SlabRing sr;
+        for (const auto& pt : pts) {
+            sr.min_lat = std::min(sr.min_lat, pt.lat_e5);
+            sr.max_lat = std::max(sr.max_lat, pt.lat_e5);
+            sr.min_lon = std::min(sr.min_lon, pt.lon_e5);
+            sr.max_lon = std::max(sr.max_lon, pt.lon_e5);
+        }
+        entry.min_lat = std::min(entry.min_lat, sr.min_lat);
+        entry.max_lat = std::max(entry.max_lat, sr.max_lat);
+        entry.min_lon = std::min(entry.min_lon, sr.min_lon);
+        entry.max_lon = std::max(entry.max_lon, sr.max_lon);
+        sr.pts = std::move(pts);
+        sr.build_slabs();
+        return sr;
+    };
+    entry.outer_rings.reserve(outer_rings.size());
+    for (auto& ring : outer_rings) {
+        entry.area += ring_abs_area(ring);
+        entry.outer_rings.push_back(make_slab_ring(std::move(ring)));
+    }
+    entry.inner_rings.reserve(inner_rings.size());
+    for (auto& ring : inner_rings) {
+        entry.area = std::max(0.0, entry.area - ring_abs_area(ring));
+        entry.inner_rings.push_back(make_slab_ring(std::move(ring)));
+    }
+    impl_->boundaries.push_back(std::move(entry));
+}
+
+void AdminSpatialIndex::add_place_point(const std::string& name, std::int32_t lat_e5, std::int32_t lon_e5, int rank) {
+    if (name.empty()) return;
+    impl_->places.push_back(Impl::PlaceEntry{collapse_spaces(name), lat_e5, lon_e5, rank});
+}
+
+void AdminSpatialIndex::build_index() {
+    impl_->boundary_grid.clear();
+    impl_->global_boundaries.clear();
+    impl_->place_grid.clear();
+
+    for (std::uint32_t idx = 0; idx < impl_->boundaries.size(); ++idx) {
+        const auto& b = impl_->boundaries[idx];
+        std::int32_t c_lat0 = cell_coord(b.min_lat);
+        std::int32_t c_lat1 = cell_coord(b.max_lat);
+        std::int32_t c_lon0 = cell_coord(b.min_lon);
+        std::int32_t c_lon1 = cell_coord(b.max_lon);
+        std::int64_t span = static_cast<std::int64_t>(c_lat1 - c_lat0 + 1) *
+                            static_cast<std::int64_t>(c_lon1 - c_lon0 + 1);
+        if (span > 64) {
+            impl_->global_boundaries.push_back(idx);
+        } else {
+            for (std::int32_t clat = c_lat0; clat <= c_lat1; ++clat) {
+                for (std::int32_t clon = c_lon0; clon <= c_lon1; ++clon) {
+                    impl_->boundary_grid[grid_key(clat, clon)].push_back(idx);
+                }
+            }
+        }
+    }
+
+    for (std::uint32_t idx = 0; idx < impl_->places.size(); ++idx) {
+        const auto& p = impl_->places[idx];
+        impl_->place_grid[grid_key(cell_coord(p.lat_e5), cell_coord(p.lon_e5))].push_back(idx);
+    }
+}
+
+AdminSpatialIndex::AdminInfo AdminSpatialIndex::lookup(std::int32_t lat_e5, std::int32_t lon_e5) const {
+    AdminInfo info;
+    double best_city_area = std::numeric_limits<double>::max();
+    int best_city_level = 99;
+
+    auto check_candidate = [&](std::uint32_t idx) {
+        const auto& b = impl_->boundaries[idx];
+        if (!impl_->point_in_boundary(lat_e5, lon_e5, b)) return;
+        if (b.admin_level == 2) {
+            if (info.country.empty()) {
+                info.country = !b.iso.empty() ? b.iso : b.name;
+            }
+        } else if (b.admin_level == 4) {
+            if (info.state.empty()) info.state = b.name;
+        } else if (b.admin_level == 6) {
+            if (info.county.empty()) info.county = b.name;
+        } else if (b.admin_level == 8 || b.admin_level == 9) {
+            if (b.admin_level < best_city_level ||
+                (b.admin_level == best_city_level && b.area < best_city_area)) {
+                best_city_level = b.admin_level;
+                best_city_area = b.area;
+                info.city = b.name;
+            }
+        }
+    };
+
+    for (std::uint32_t idx : impl_->global_boundaries) {
+        check_candidate(idx);
+    }
+    auto it = impl_->boundary_grid.find(grid_key(cell_coord(lat_e5), cell_coord(lon_e5)));
+    if (it != impl_->boundary_grid.end()) {
+        for (std::uint32_t idx : it->second) {
+            check_candidate(idx);
+        }
+    }
+    if (info.city.empty()) {
+        info.city = impl_->fallback_place_city(lat_e5, lon_e5);
+    }
+    return info;
+}
+
+std::string AdminSpatialIndex::lookup_city(std::int32_t lat_e5, std::int32_t lon_e5) const {
+    std::string city;
+    double best_area = std::numeric_limits<double>::max();
+    int best_level = 99;
+
+    auto check_candidate = [&](std::uint32_t idx) {
+        const auto& b = impl_->boundaries[idx];
+        if (b.admin_level != 8 && b.admin_level != 9) return;
+        if (!impl_->point_in_boundary(lat_e5, lon_e5, b)) return;
+        if (b.admin_level < best_level ||
+            (b.admin_level == best_level && b.area < best_area)) {
+            best_level = b.admin_level;
+            best_area = b.area;
+            city = b.name;
+        }
+    };
+
+    for (std::uint32_t idx : impl_->global_boundaries) {
+        check_candidate(idx);
+    }
+    auto it = impl_->boundary_grid.find(grid_key(cell_coord(lat_e5), cell_coord(lon_e5)));
+    if (it != impl_->boundary_grid.end()) {
+        for (std::uint32_t idx : it->second) {
+            check_candidate(idx);
+        }
+    }
+    if (city.empty()) {
+        city = impl_->fallback_place_city(lat_e5, lon_e5);
+    }
+    return city;
+}
+
+// ============================================================================
+// OsmReader::Result
+// ============================================================================
+
+namespace {
+
+std::string format_bucket_file(const std::string& work_dir, const char* prefix, int bucket) {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "_%03d.bin", bucket);
+    return (std::filesystem::path(work_dir) / (std::string(prefix) + buf)).string();
+}
+
+} // namespace
+
+std::string OsmReader::Result::road_bucket_path(int bucket) const {
+    return format_bucket_file(summary.work_dir, "roads", bucket);
+}
+
+std::string OsmReader::Result::addr_bucket_path(int bucket) const {
+    return format_bucket_file(summary.work_dir, "addr", bucket);
+}
+
+std::string OsmReader::Result::poi_bucket_path(int bucket) const {
+    return format_bucket_file(summary.work_dir, "poi", bucket);
+}
+
+std::string OsmReader::Result::minimap_bucket_path(int bucket) const {
+    return format_bucket_file(summary.work_dir, "minimap", bucket);
+}
+
+// ============================================================================
+// OsmReader::read_pbf
+// ============================================================================
+
+OsmReader::Result OsmReader::read_pbf(const CompileConfig& cfg, const RegionProfile& profile) {
+    Result result;
+    result.summary.work_dir = cfg.work_dir;
+    result.summary.num_buckets = 256;
+    std::filesystem::create_directories(cfg.work_dir);
+
+    const std::string node_store_path = (std::filesystem::path(cfg.work_dir) / "nodes_tmp.bin").string();
+    const std::string routable_tmp_path = (std::filesystem::path(cfg.work_dir) / "routable_ways_tmp.bin").string();
+    const std::string addr_tmp_path = (std::filesystem::path(cfg.work_dir) / "addr_raw_tmp.bin").string();
+    const std::string poi_tmp_path = (std::filesystem::path(cfg.work_dir) / "poi_raw_tmp.bin").string();
+
+    MmapNodeStore node_store(node_store_path);
+    TileSpillWriter road_spiller(cfg.work_dir, "roads", result.summary.num_buckets);
+    TileSpillWriter addr_spiller(cfg.work_dir, "addr", result.summary.num_buckets);
+    TileSpillWriter poi_spiller(cfg.work_dir, "poi", result.summary.num_buckets);
+    TileSpillWriter minimap_spiller(cfg.work_dir, "minimap", result.summary.num_buckets);
+
+    std::unordered_map<std::int64_t, std::string> way_route_refs;
+    std::unordered_set<std::int64_t> relation_way_ids;
+    std::unordered_set<std::int64_t> restriction_via_nodes;
+
+    std::vector<RelRecord> minimap_relations;
+    std::vector<RelRecord> admin_relations;
+    std::vector<RelRecord> poi_relations;
+    std::vector<RelRecord> addr_relations;
+
+    std::ofstream addr_tmp_out(addr_tmp_path, std::ios::binary | std::ios::trunc);
+    std::ofstream poi_tmp_out(poi_tmp_path, std::ios::binary | std::ios::trunc);
+
+    auto write_raw_addr = [&](const AddressPoint& ap) {
+        write_pod(addr_tmp_out, ap.osm_id);
+        write_pod(addr_tmp_out, ap.lat_e5);
+        write_pod(addr_tmp_out, ap.lon_e5);
+        write_str(addr_tmp_out, ap.house_number);
+        write_str(addr_tmp_out, ap.street);
+        write_str(addr_tmp_out, ap.city);
+        write_str(addr_tmp_out, ap.state);
+        write_str(addr_tmp_out, ap.postcode);
+        write_str(addr_tmp_out, ap.country);
+    };
+
+    auto write_raw_poi = [&](const PoiRecord& poi) {
+        write_pod(poi_tmp_out, poi.osm_id);
+        write_pod(poi_tmp_out, poi.lat_e5);
+        write_pod(poi_tmp_out, poi.lon_e5);
+        write_str(poi_tmp_out, poi.name);
+        write_str(poi_tmp_out, poi.category_key);
+        write_str(poi_tmp_out, poi.category_val);
+        write_str(poi_tmp_out, poi.phone);
+        write_str(poi_tmp_out, poi.street);
+        write_str(poi_tmp_out, poi.house_number);
+        write_str(poi_tmp_out, poi.city);
+        write_str(poi_tmp_out, poi.state);
+        write_str(poi_tmp_out, poi.postcode);
+        write_str(poi_tmp_out, poi.country);
+        write_str(poi_tmp_out, poi.brand);
+        write_str(poi_tmp_out, poi.opening_hours);
+        write_str(poi_tmp_out, poi.website);
+    };
+
+    auto emit_addr_from_tags = [&](std::int64_t osm_id, std::int32_t lat_e5, std::int32_t lon_e5, const TagMap& tags) {
+        const std::string& raw_num = get_tag_or_empty(tags, "addr:housenumber");
+        const std::string& street = get_tag_or_empty(tags, "addr:street");
+        if (raw_num.empty() || street.empty()) return;
+        int num = parse_house_number(raw_num);
+        if (num <= 0) return;
+
+        AddressPoint ap;
+        ap.osm_id = osm_id;
+        ap.lat_e5 = lat_e5;
+        ap.lon_e5 = lon_e5;
+        ap.house_number = std::to_string(num);
+        ap.street = collapse_spaces(street);
+        ap.city = collapse_spaces(first_non_empty(tags, "addr:city", "is_in:city"));
+        ap.state = trim_str(first_non_empty(tags, "addr:state", "is_in:state"));
+        std::string ctry = RoutingSemantics::normalize_country_code(first_non_empty(tags, "addr:country", "is_in:country_code"));
+        if (ctry.empty()) ctry = RoutingSemantics::normalize_country_code(cfg.default_country);
+        ap.country = ctry;
+        ap.postcode = normalize_postcode_list(first_non_empty(tags, "addr:postcode", "postal_code"), ctry);
+        write_raw_addr(ap);
+    };
+
+    auto emit_poi_from_tags = [&](std::int64_t osm_id, std::int32_t lat_e5, std::int32_t lon_e5, const TagMap& tags) {
+        std::string cat_key, cat_val;
+        if (!detect_poi_category(tags, cat_key, cat_val)) return;
+        std::string name = collapse_spaces(get_tag_or_empty(tags, "name"));
+        if (name.empty()) return;
+
+        PoiRecord poi;
+        poi.osm_id = osm_id;
+        poi.lat_e5 = lat_e5;
+        poi.lon_e5 = lon_e5;
+        poi.name = std::move(name);
+        poi.category_key = std::move(cat_key);
+        poi.category_val = std::move(cat_val);
+        poi.phone = trim_str(first_non_empty(tags, "phone", "contact:phone"));
+        poi.street = collapse_spaces(get_tag_or_empty(tags, "addr:street"));
+        poi.house_number = trim_str(get_tag_or_empty(tags, "addr:housenumber"));
+        poi.city = collapse_spaces(first_non_empty(tags, "addr:city", "is_in:city"));
+        poi.state = trim_str(first_non_empty(tags, "addr:state", "is_in:state"));
+        std::string ctry = RoutingSemantics::normalize_country_code(first_non_empty(tags, "addr:country", "is_in:country_code"));
+        if (ctry.empty()) ctry = RoutingSemantics::normalize_country_code(cfg.default_country);
+        poi.country = ctry;
+        poi.postcode = normalize_postcode_list(first_non_empty(tags, "addr:postcode", "postal_code"), ctry);
+        poi.brand = collapse_spaces(get_tag_or_empty(tags, "brand"));
+        poi.opening_hours = trim_str(get_tag_or_empty(tags, "opening_hours"));
+        poi.website = trim_str(first_non_empty(tags, "website", "contact:website"));
+        write_raw_poi(poi);
+    };
+
+    // ------------------------------------------------------------------------
+    // Pass 1: Nodes + Relations
+    // ------------------------------------------------------------------------
+    struct Pass1Handler : public osmium::handler::Handler {
+        MmapNodeStore& node_store;
+        OsmDatasetSummary& summary;
+        AdminSpatialIndex& admin_index;
+        TileSpillWriter& minimap_spiller;
+        std::vector<TurnRestriction>& turn_restrictions;
+        std::unordered_map<std::int64_t, std::string>& way_route_refs;
+        std::unordered_set<std::int64_t>& relation_way_ids;
+        std::unordered_set<std::int64_t>& restriction_via_nodes;
+        std::vector<RelRecord>& minimap_relations;
+        std::vector<RelRecord>& admin_relations;
+        std::vector<RelRecord>& poi_relations;
+        std::vector<RelRecord>& addr_relations;
+        std::function<void(std::int64_t, std::int32_t, std::int32_t, const TagMap&)> emit_addr;
+        std::function<void(std::int64_t, std::int32_t, std::int32_t, const TagMap&)> emit_poi;
+
+        Pass1Handler(
+            MmapNodeStore& ns, OsmDatasetSummary& sum, AdminSpatialIndex& ai,
+            TileSpillWriter& ms, std::vector<TurnRestriction>& tr,
+            std::unordered_map<std::int64_t, std::string>& wrr,
+            std::unordered_set<std::int64_t>& rwi,
+            std::unordered_set<std::int64_t>& rvn,
+            std::vector<RelRecord>& mrels, std::vector<RelRecord>& arels,
+            std::vector<RelRecord>& prels, std::vector<RelRecord>& adrels,
+            std::function<void(std::int64_t, std::int32_t, std::int32_t, const TagMap&)> ea,
+            std::function<void(std::int64_t, std::int32_t, std::int32_t, const TagMap&)> ep)
+            : node_store(ns), summary(sum), admin_index(ai), minimap_spiller(ms),
+              turn_restrictions(tr), way_route_refs(wrr), relation_way_ids(rwi),
+              restriction_via_nodes(rvn), minimap_relations(mrels), admin_relations(arels),
+              poi_relations(prels), addr_relations(adrels), emit_addr(std::move(ea)), emit_poi(std::move(ep)) {}
+
+        void node(const osmium::Node& n) {
+            if (!n.location().valid()) return;
+            std::int32_t lat_e5 = round_e5(n.location().lat());
+            std::int32_t lon_e5 = round_e5(n.location().lon());
+            ++summary.nodes_indexed;
+            node_store.put(n.id(), lat_e5, lon_e5);
+
+            if (n.tags().empty()) return;
+            TagMap tags = extract_tags(n.tags());
+
+            const std::string& place = get_tag_or_empty(tags, "place");
+            if (!place.empty()) {
+                std::string label = collapse_spaces(get_tag_or_empty(tags, "name"));
+                if (!label.empty()) {
+                    int rank = place_fallback_rank(place);
+                    if (rank >= 0) {
+                        admin_index.add_place_point(label, lat_e5, lon_e5, rank);
+                    }
+                    int style = place_minimap_style(place);
+                    if (style >= 0) {
+                        MinimapFeature mf;
+                        mf.kind = 2;
+                        mf.layer_type = static_cast<std::uint8_t>(style);
+                        mf.name = label;
+                        mf.points.push_back(FixedPoint{lat_e5, lon_e5});
+                        minimap_spiller.write_minimap(QuadtreeCode::coarse_tile_id(lat_e5, lon_e5), mf);
+                        ++summary.minimap_features;
+                    }
+                }
+            }
+            emit_poi(n.id(), lat_e5, lon_e5, tags);
+            emit_addr(n.id(), lat_e5, lon_e5, tags);
+        }
+
+        void relation(const osmium::Relation& r) {
+            if (r.tags().empty()) return;
+            TagMap tags = extract_tags(r.tags());
+            const std::string& type = get_tag_or_empty(tags, "type");
+            if (type.empty()) return;
+
+            if (type == "route" && get_tag_or_empty(tags, "route") == "road") {
+                std::string rel_ref = normalize_route_relation_ref(
+                    get_tag_or_empty(tags, "network"), get_tag_or_empty(tags, "ref"));
+                if (!rel_ref.empty()) {
+                    for (const auto& m : r.members()) {
+                        if (m.type() == osmium::item_type::way) {
+                            auto& slot = way_route_refs[m.ref()];
+                            if (slot.empty()) {
+                                slot = rel_ref;
+                            } else if (slot.find(rel_ref) == std::string::npos) {
+                                slot += ";" + rel_ref;
+                            }
+                        }
+                    }
+                }
+                return;
+            }
+
+            if (type == "restriction" || type.rfind("restriction:", 0) == 0) {
+                std::string rtag = get_tag_or_empty(tags, "restriction");
+                if (rtag.empty()) {
+                    for (const auto& kv : tags) {
+                        if (kv.first.rfind("restriction:", 0) == 0 && !kv.second.empty()) {
+                            rtag = kv.second;
+                            break;
+                        }
+                    }
+                }
+                if (rtag.empty()) return;
+
+                std::int64_t from_way = -1, to_way = -1, via_node = -1;
+                for (const auto& m : r.members()) {
+                    std::string_view role(m.role());
+                    if (role == "from" && m.type() == osmium::item_type::way && from_way < 0) {
+                        from_way = m.ref();
+                    } else if (role == "to" && m.type() == osmium::item_type::way && to_way < 0) {
+                        to_way = m.ref();
+                    } else if (role == "via" && m.type() == osmium::item_type::node && via_node < 0) {
+                        via_node = m.ref();
+                    }
+                }
+                if (from_way >= 0 && to_way >= 0 && via_node >= 0) {
+                    TurnRestriction tr;
+                    tr.relation_id = r.id();
+                    tr.from_way_id = from_way;
+                    tr.via_node_id = via_node;
+                    tr.to_way_id = to_way;
+                    tr.is_only = (rtag.rfind("only_", 0) == 0);
+                    turn_restrictions.push_back(tr);
+                    ++summary.turn_restrictions;
+                    restriction_via_nodes.insert(via_node);
+                }
+                return;
+            }
+
+            auto collect_rel = [&](std::vector<RelRecord>& dest) {
+                RelRecord rec;
+                rec.id = r.id();
+                rec.tags = tags;
+                for (const auto& m : r.members()) {
+                    char mt = '?';
+                    if (m.type() == osmium::item_type::node) mt = 'n';
+                    else if (m.type() == osmium::item_type::way) mt = 'w';
+                    else if (m.type() == osmium::item_type::relation) mt = 'r';
+                    if (mt != '?') {
+                        rec.members.push_back(RelMember{mt, m.ref(), m.role()});
+                        if (mt == 'w') {
+                            relation_way_ids.insert(m.ref());
+                        }
+                    }
+                }
+                dest.push_back(std::move(rec));
+            };
+
+            const std::string& boundary = get_tag_or_empty(tags, "boundary");
+            const std::string& name = get_tag_or_empty(tags, "name");
+            if ((type == "boundary" || type == "multipolygon") && !name.empty() &&
+                (boundary == "administrative" || boundary == "census")) {
+                const std::string& al = get_tag_or_empty(tags, "admin_level");
+                if (boundary == "census" || al == "2" || al == "4" || al == "6" || al == "8") {
+                    collect_rel(admin_relations);
+                    return;
+                }
+            }
+
+            bool is_mp = (type == "multipolygon");
+            bool is_minimap = (is_mp && area_style(tags) >= 0) ||
+                              (type == "waterway" && get_tag_or_empty(tags, "waterway") == "river");
+            if (is_minimap) {
+                collect_rel(minimap_relations);
+            }
+            if (is_mp && !get_tag_or_empty(tags, "addr:housenumber").empty() &&
+                !get_tag_or_empty(tags, "addr:street").empty()) {
+                collect_rel(addr_relations);
+            }
+            std::string dummy_k, dummy_v;
+            if (is_mp && detect_poi_category(tags, dummy_k, dummy_v) && !name.empty()) {
+                collect_rel(poi_relations);
+            }
+        }
+    };
+
+    {
+        Pass1Handler h1(
+            node_store, result.summary, result.admin_index, minimap_spiller,
+            result.turn_restrictions, way_route_refs, relation_way_ids,
+            restriction_via_nodes, minimap_relations, admin_relations,
+            poi_relations, addr_relations, emit_addr_from_tags, emit_poi_from_tags);
+        osmium::io::Reader reader1(cfg.osm_input, osmium::osm_entity_bits::node | osmium::osm_entity_bits::relation);
+        osmium::apply(reader1, h1);
+        reader1.close();
+    }
+    node_store.finish_writes();
+
+    // ------------------------------------------------------------------------
+    // Pass 2: Ways
+    // ------------------------------------------------------------------------
+    std::unordered_map<std::int64_t, std::vector<FixedPoint>> relation_way_polylines;
+    std::unordered_map<std::int64_t, std::uint32_t> routable_node_degree;
+    std::ofstream routable_tmp_out(routable_tmp_path, std::ios::binary | std::ios::trunc);
+
+    struct Pass2Handler : public osmium::handler::Handler {
+        const MmapNodeStore& node_store;
+        const RegionProfile& profile;
+        OsmDatasetSummary& summary;
+        TileSpillWriter& minimap_spiller;
+        const std::unordered_set<std::int64_t>& relation_way_ids;
+        std::unordered_map<std::int64_t, std::vector<FixedPoint>>& relation_way_polylines;
+        std::unordered_map<std::int64_t, std::uint32_t>& routable_node_degree;
+        std::ofstream& routable_tmp_out;
+        std::function<void(std::int64_t, std::int32_t, std::int32_t, const TagMap&)> emit_addr;
+        std::function<void(std::int64_t, std::int32_t, std::int32_t, const TagMap&)> emit_poi;
+
+        Pass2Handler(
+            const MmapNodeStore& ns, const RegionProfile& prof, OsmDatasetSummary& sum,
+            TileSpillWriter& ms, const std::unordered_set<std::int64_t>& rwi,
+            std::unordered_map<std::int64_t, std::vector<FixedPoint>>& rwp,
+            std::unordered_map<std::int64_t, std::uint32_t>& rnd,
+            std::ofstream& rto,
+            std::function<void(std::int64_t, std::int32_t, std::int32_t, const TagMap&)> ea,
+            std::function<void(std::int64_t, std::int32_t, std::int32_t, const TagMap&)> ep)
+            : node_store(ns), profile(prof), summary(sum), minimap_spiller(ms),
+              relation_way_ids(rwi), relation_way_polylines(rwp), routable_node_degree(rnd),
+              routable_tmp_out(rto), emit_addr(std::move(ea)), emit_poi(std::move(ep)) {}
+
+        void way(const osmium::Way& w) {
+            ++summary.ways_scanned;
+            if (w.nodes().size() < 2) return;
+
+            TagMap tags = extract_tags(w.tags());
+            const std::string& hw = get_tag_or_empty(tags, "highway");
+            const std::string& rail = get_tag_or_empty(tags, "railway");
+            const std::string& area_tag = get_tag_or_empty(tags, "area");
+
+            bool in_rel = (relation_way_ids.find(w.id()) != relation_way_ids.end());
+            int road_style = (area_tag != "yes") ? minimap_road_style(hw) : -1;
+            int a_style = area_style(tags);
+            bool minimap_rail = (rail == "rail" || rail == "light_rail");
+            RoutingSemantics::RoadClassification cls = RoutingSemantics::classify_way(profile, tags);
+            bool way_addr = !get_tag_or_empty(tags, "addr:housenumber").empty() &&
+                            !get_tag_or_empty(tags, "addr:street").empty();
+            std::string dummy_k, dummy_v;
+            bool way_poi = detect_poi_category(tags, dummy_k, dummy_v) &&
+                           !get_tag_or_empty(tags, "name").empty();
+
+            if (!in_rel && road_style < 0 && a_style < 0 && !minimap_rail &&
+                !cls.routable && !way_addr && !way_poi) {
+                return;
+            }
+
+            std::vector<FixedPoint> pts;
+            std::vector<std::int64_t> kept_nids;
+            pts.reserve(w.nodes().size());
+            kept_nids.reserve(w.nodes().size());
+
+            for (const auto& nr : w.nodes()) {
+                FixedPoint fp;
+                if (!node_store.get(nr.ref(), fp)) {
+                    return; // missing node
+                }
+                if (pts.empty() || !fp_eq(pts.back(), fp)) {
+                    pts.push_back(fp);
+                    kept_nids.push_back(nr.ref());
+                }
+            }
+            if (pts.size() < 2) return;
+
+            if (way_addr || way_poi) {
+                FixedPoint c = centroid_of_points(pts);
+                if (way_addr) emit_addr(w.id(), c.lat_e5, c.lon_e5, tags);
+                if (way_poi) emit_poi(w.id(), c.lat_e5, c.lon_e5, tags);
+            }
+
+            if (in_rel) {
+                relation_way_polylines.emplace(w.id(), pts);
+            }
+
+            if (road_style >= 0 || minimap_rail || a_style >= 0) {
+                std::string label = collapse_spaces(get_tag_or_empty(tags, "name"));
+                std::uint32_t tile_id = QuadtreeCode::coarse_tile_id(pts[0].lat_e5, pts[0].lon_e5);
+                if (road_style >= 0) {
+                    MinimapFeature mf;
+                    mf.kind = 1;
+                    mf.layer_type = static_cast<std::uint8_t>(road_style);
+                    mf.name = label;
+                    mf.points = pts;
+                    minimap_spiller.write_minimap(tile_id, mf);
+                    ++summary.minimap_features;
+                } else if (minimap_rail) {
+                    MinimapFeature mf;
+                    mf.kind = 1;
+                    mf.layer_type = 40;
+                    mf.name = label;
+                    mf.points = pts;
+                    minimap_spiller.write_minimap(tile_id, mf);
+                    ++summary.minimap_features;
+                }
+                if (a_style >= 0 && pts.size() >= 4 && fp_eq(pts.front(), pts.back())) {
+                    MinimapFeature mf;
+                    mf.kind = 0;
+                    mf.layer_type = static_cast<std::uint8_t>(a_style);
+                    mf.name = label;
+                    mf.points = pts;
+                    minimap_spiller.write_minimap(tile_id, mf);
+                    ++summary.minimap_features;
+                }
+            }
+
+            if (cls.routable) {
+                for (std::int64_t nid : kept_nids) {
+                    ++routable_node_degree[nid];
+                }
+                write_pod(routable_tmp_out, w.id());
+                write_pod(routable_tmp_out, cls.attr_b0);
+                write_pod(routable_tmp_out, cls.attr_b1);
+                write_pod(routable_tmp_out, cls.attr_b2);
+                write_pod(routable_tmp_out, cls.speed_class);
+                write_pod(routable_tmp_out, cls.road_type);
+                write_pod(routable_tmp_out, cls.form_of_way);
+                write_pod(routable_tmp_out, cls.speed_limit_kph);
+                write_pod(routable_tmp_out, cls.lane_count);
+                write_pod(routable_tmp_out, cls.flags);
+
+                std::string name = collapse_spaces(get_tag_or_empty(tags, "name"));
+                std::string ref = trim_str(get_tag_or_empty(tags, "ref"));
+                if (ref.empty() && hw.size() >= 5 && hw.compare(hw.size() - 5, 5, "_link") == 0) {
+                    ref = resolve_link_ref(tags);
+                }
+                std::string city = collapse_spaces(first_non_empty(tags, "addr:city", "is_in:city"));
+                std::string state = trim_str(first_non_empty(tags, "addr:state", "is_in:state"));
+                std::string county = trim_str(first_non_empty(tags, "addr:county", "is_in:county"));
+                std::string country = RoutingSemantics::normalize_country_code(first_non_empty(tags, "addr:country", "is_in:country_code"));
+                std::string postcode = trim_str(first_non_empty(tags, "addr:postcode", "postal_code"));
+
+                write_str(routable_tmp_out, name);
+                write_str(routable_tmp_out, ref);
+                write_str(routable_tmp_out, country);
+                write_str(routable_tmp_out, state);
+                write_str(routable_tmp_out, county);
+                write_str(routable_tmp_out, city);
+                write_str(routable_tmp_out, postcode);
+
+                std::uint32_t ncnt = static_cast<std::uint32_t>(kept_nids.size());
+                write_pod(routable_tmp_out, ncnt);
+                routable_tmp_out.write(reinterpret_cast<const char*>(kept_nids.data()),
+                                       static_cast<std::streamsize>(ncnt * sizeof(std::int64_t)));
+                routable_tmp_out.write(reinterpret_cast<const char*>(pts.data()),
+                                       static_cast<std::streamsize>(ncnt * sizeof(FixedPoint)));
+            }
+        }
+    };
+
+    {
+        Pass2Handler h2(
+            node_store, profile, result.summary, minimap_spiller,
+            relation_way_ids, relation_way_polylines, routable_node_degree,
+            routable_tmp_out, emit_addr_from_tags, emit_poi_from_tags);
+        osmium::io::Reader reader2(cfg.osm_input, osmium::osm_entity_bits::way);
+        osmium::apply(reader2, h2);
+        reader2.close();
+    }
+    routable_tmp_out.close();
+    addr_tmp_out.close();
+    poi_tmp_out.close();
+
+    // ------------------------------------------------------------------------
+    // Assemble Relations & Build AdminSpatialIndex
+    // ------------------------------------------------------------------------
+    auto assemble_rings = [&](const RelRecord& rel,
+                              std::vector<std::vector<FixedPoint>>& outer_rings,
+                              std::vector<std::vector<FixedPoint>>& inner_rings) -> bool {
+        std::vector<std::vector<FixedPoint>> outer_ways;
+        std::vector<std::vector<FixedPoint>> inner_ways;
+        for (const auto& m : rel.members) {
+            if (m.type != 'w') continue;
+            auto it = relation_way_polylines.find(m.ref);
+            if (it == relation_way_polylines.end()) return false;
+            if (m.role == "inner") inner_ways.push_back(it->second);
+            else outer_ways.push_back(it->second);
+        }
+        outer_rings = merge_rings(std::move(outer_ways));
+        if (outer_rings.empty()) return false;
+        inner_rings = merge_rings(std::move(inner_ways));
+        return true;
+    };
+
+    for (const auto& rel : admin_relations) {
+        std::vector<std::vector<FixedPoint>> outers, inners;
+        if (!assemble_rings(rel, outers, inners)) continue;
+        int level = 8;
+        if (get_tag_or_empty(rel.tags, "boundary") == "census") {
+            level = 9;
+        } else {
+            const std::string& al = get_tag_or_empty(rel.tags, "admin_level");
+            if (al == "2") level = 2;
+            else if (al == "4") level = 4;
+            else if (al == "6") level = 6;
+            else level = 8;
+        }
+        std::string iso = first_non_empty(rel.tags, "ISO3166-1:alpha3", "ISO3166-1:alpha2");
+        if (iso.size() == 2) iso = RoutingSemantics::normalize_country_code(iso);
+        result.admin_index.add_boundary(
+            level, get_tag_or_empty(rel.tags, "name"), iso, std::move(outers), std::move(inners));
+    }
+    result.admin_index.build_index();
+    admin_relations.clear();
+
+    for (const auto& rel : minimap_relations) {
+        const std::string& type = get_tag_or_empty(rel.tags, "type");
+        if (type == "multipolygon") {
+            std::vector<std::vector<FixedPoint>> outers, inners;
+            if (!assemble_rings(rel, outers, inners)) continue;
+            int style = area_style(rel.tags);
+            if (style < 0) continue;
+            std::string label = collapse_spaces(get_tag_or_empty(rel.tags, "name"));
+            for (std::size_t i = 0; i < outers.size(); ++i) {
+                MinimapFeature mf;
+                mf.kind = 0;
+                mf.layer_type = static_cast<std::uint8_t>(style);
+                mf.name = label;
+                mf.points = std::move(outers[i]);
+                if (i == 0) mf.inner_rings = std::move(inners);
+                std::uint32_t tile_id = QuadtreeCode::coarse_tile_id(mf.points[0].lat_e5, mf.points[0].lon_e5);
+                minimap_spiller.write_minimap(tile_id, mf);
+                ++result.summary.minimap_features;
+            }
+        } else if (type == "waterway") {
+            std::string label = collapse_spaces(get_tag_or_empty(rel.tags, "name"));
+            if (label.empty()) continue;
+            const std::vector<FixedPoint>* best_pts = nullptr;
+            for (const auto& m : rel.members) {
+                if (m.type != 'w') continue;
+                if (m.role != "main_stream" && m.role != "outer") continue;
+                auto it = relation_way_polylines.find(m.ref);
+                if (it == relation_way_polylines.end() || it->second.empty()) continue;
+                if (!best_pts || it->second.size() > best_pts->size()) {
+                    best_pts = &it->second;
+                }
+            }
+            if (best_pts) {
+                FixedPoint mid = (*best_pts)[best_pts->size() / 2];
+                MinimapFeature mf;
+                mf.kind = 2;
+                mf.layer_type = 70;
+                mf.name = label;
+                mf.points.push_back(mid);
+                minimap_spiller.write_minimap(QuadtreeCode::coarse_tile_id(mid.lat_e5, mid.lon_e5), mf);
+                ++result.summary.minimap_features;
+            }
+        }
+    }
+    minimap_relations.clear();
+
+    // POI & Address multipolygon relations
+    {
+        std::ofstream addr_app(addr_tmp_path, std::ios::binary | std::ios::app);
+        std::ofstream poi_app(poi_tmp_path, std::ios::binary | std::ios::app);
+        for (const auto& rel : poi_relations) {
+            std::vector<std::vector<FixedPoint>> outers, inners;
+            if (!assemble_rings(rel, outers, inners)) continue;
+            FixedPoint c = centroid_of_points(outers[0]);
+            std::string ck, cv;
+            if (!detect_poi_category(rel.tags, ck, cv)) continue;
+            std::string name = collapse_spaces(get_tag_or_empty(rel.tags, "name"));
+            if (name.empty()) continue;
+            PoiRecord poi;
+            poi.osm_id = rel.id;
+            poi.lat_e5 = c.lat_e5;
+            poi.lon_e5 = c.lon_e5;
+            poi.name = std::move(name);
+            poi.category_key = std::move(ck);
+            poi.category_val = std::move(cv);
+            poi.phone = trim_str(first_non_empty(rel.tags, "phone", "contact:phone"));
+            poi.street = collapse_spaces(get_tag_or_empty(rel.tags, "addr:street"));
+            poi.house_number = trim_str(get_tag_or_empty(rel.tags, "addr:housenumber"));
+            poi.city = collapse_spaces(first_non_empty(rel.tags, "addr:city", "is_in:city"));
+            poi.state = trim_str(first_non_empty(rel.tags, "addr:state", "is_in:state"));
+            std::string ctry = RoutingSemantics::normalize_country_code(first_non_empty(rel.tags, "addr:country", "is_in:country_code"));
+            if (ctry.empty()) ctry = RoutingSemantics::normalize_country_code(cfg.default_country);
+            poi.country = ctry;
+            poi.postcode = normalize_postcode_list(first_non_empty(rel.tags, "addr:postcode", "postal_code"), ctry);
+            poi.brand = collapse_spaces(get_tag_or_empty(rel.tags, "brand"));
+            poi.opening_hours = trim_str(get_tag_or_empty(rel.tags, "opening_hours"));
+            poi.website = trim_str(first_non_empty(rel.tags, "website", "contact:website"));
+            write_pod(poi_app, poi.osm_id);
+            write_pod(poi_app, poi.lat_e5);
+            write_pod(poi_app, poi.lon_e5);
+            write_str(poi_app, poi.name);
+            write_str(poi_app, poi.category_key);
+            write_str(poi_app, poi.category_val);
+            write_str(poi_app, poi.phone);
+            write_str(poi_app, poi.street);
+            write_str(poi_app, poi.house_number);
+            write_str(poi_app, poi.city);
+            write_str(poi_app, poi.state);
+            write_str(poi_app, poi.postcode);
+            write_str(poi_app, poi.country);
+            write_str(poi_app, poi.brand);
+            write_str(poi_app, poi.opening_hours);
+            write_str(poi_app, poi.website);
+        }
+        for (const auto& rel : addr_relations) {
+            std::vector<std::vector<FixedPoint>> outers, inners;
+            if (!assemble_rings(rel, outers, inners)) continue;
+            FixedPoint c = centroid_of_points(outers[0]);
+            const std::string& raw_num = get_tag_or_empty(rel.tags, "addr:housenumber");
+            const std::string& street = get_tag_or_empty(rel.tags, "addr:street");
+            int num = parse_house_number(raw_num);
+            if (num <= 0 || street.empty()) continue;
+            AddressPoint ap;
+            ap.osm_id = rel.id;
+            ap.lat_e5 = c.lat_e5;
+            ap.lon_e5 = c.lon_e5;
+            ap.house_number = std::to_string(num);
+            ap.street = collapse_spaces(street);
+            ap.city = collapse_spaces(first_non_empty(rel.tags, "addr:city", "is_in:city"));
+            ap.state = trim_str(first_non_empty(rel.tags, "addr:state", "is_in:state"));
+            std::string ctry = RoutingSemantics::normalize_country_code(first_non_empty(rel.tags, "addr:country", "is_in:country_code"));
+            if (ctry.empty()) ctry = RoutingSemantics::normalize_country_code(cfg.default_country);
+            ap.country = ctry;
+            ap.postcode = normalize_postcode_list(first_non_empty(rel.tags, "addr:postcode", "postal_code"), ctry);
+            write_pod(addr_app, ap.osm_id);
+            write_pod(addr_app, ap.lat_e5);
+            write_pod(addr_app, ap.lon_e5);
+            write_str(addr_app, ap.house_number);
+            write_str(addr_app, ap.street);
+            write_str(addr_app, ap.city);
+            write_str(addr_app, ap.state);
+            write_str(addr_app, ap.postcode);
+            write_str(addr_app, ap.country);
+        }
+    }
+    poi_relations.clear();
+    addr_relations.clear();
+    relation_way_polylines.clear();
+    relation_way_ids.clear();
+
+    // ------------------------------------------------------------------------
+    // Resolve admin info & spill AddressPoints and PoiRecords
+    // ------------------------------------------------------------------------
+    {
+        std::ifstream addr_in(addr_tmp_path, std::ios::binary);
+        AddressPoint ap;
+        while (read_pod(addr_in, ap.osm_id)) {
+            if (!read_pod(addr_in, ap.lat_e5) || !read_pod(addr_in, ap.lon_e5) ||
+                !read_str(addr_in, ap.house_number) || !read_str(addr_in, ap.street) ||
+                !read_str(addr_in, ap.city) || !read_str(addr_in, ap.state) ||
+                !read_str(addr_in, ap.postcode) || !read_str(addr_in, ap.country)) {
+                break;
+            }
+            if (ap.city.empty() || ap.state.empty()) {
+                auto adm = result.admin_index.lookup(ap.lat_e5, ap.lon_e5);
+                if (ap.city.empty()) ap.city = adm.city;
+                if (ap.state.empty()) ap.state = !adm.state.empty() ? adm.state : cfg.default_state;
+            }
+            addr_spiller.write_address(QuadtreeCode::coarse_tile_id(ap.lat_e5, ap.lon_e5), ap);
+            ++result.summary.address_points;
+        }
+    }
+    {
+        std::ifstream poi_in(poi_tmp_path, std::ios::binary);
+        PoiRecord poi;
+        while (read_pod(poi_in, poi.osm_id)) {
+            if (!read_pod(poi_in, poi.lat_e5) || !read_pod(poi_in, poi.lon_e5) ||
+                !read_str(poi_in, poi.name) || !read_str(poi_in, poi.category_key) ||
+                !read_str(poi_in, poi.category_val) || !read_str(poi_in, poi.phone) ||
+                !read_str(poi_in, poi.street) || !read_str(poi_in, poi.house_number) ||
+                !read_str(poi_in, poi.city) || !read_str(poi_in, poi.state) ||
+                !read_str(poi_in, poi.postcode) || !read_str(poi_in, poi.country) ||
+                !read_str(poi_in, poi.brand) || !read_str(poi_in, poi.opening_hours) ||
+                !read_str(poi_in, poi.website)) {
+                break;
+            }
+            if (poi.city.empty() || poi.state.empty()) {
+                auto adm = result.admin_index.lookup(poi.lat_e5, poi.lon_e5);
+                if (poi.city.empty()) poi.city = adm.city;
+                if (poi.state.empty()) poi.state = !adm.state.empty() ? adm.state : cfg.default_state;
+            }
+            poi_spiller.write_poi(QuadtreeCode::coarse_tile_id(poi.lat_e5, poi.lon_e5), poi);
+            ++result.summary.pois;
+        }
+    }
+    std::error_code ec;
+    std::filesystem::remove(addr_tmp_path, ec);
+    std::filesystem::remove(poi_tmp_path, ec);
+
+    // ------------------------------------------------------------------------
+    // Split routable ways into topological RoadSegments & spill
+    // ------------------------------------------------------------------------
+    {
+        std::ifstream r_in(routable_tmp_path, std::ios::binary);
+        std::int64_t way_id = 0;
+        std::vector<std::int64_t> nids;
+        std::vector<FixedPoint> pts;
+        std::vector<std::size_t> split_idx;
+
+        while (read_pod(r_in, way_id)) {
+            RoadSegment base;
+            base.osm_way_id = way_id;
+            if (!read_pod(r_in, base.attr_b0) || !read_pod(r_in, base.attr_b1) ||
+                !read_pod(r_in, base.attr_b2) || !read_pod(r_in, base.speed_class) ||
+                !read_pod(r_in, base.road_type) || !read_pod(r_in, base.form_of_way) ||
+                !read_pod(r_in, base.speed_limit_kph) || !read_pod(r_in, base.lane_count) ||
+                !read_pod(r_in, base.flags) ||
+                !read_str(r_in, base.name) || !read_str(r_in, base.ref) ||
+                !read_str(r_in, base.country) || !read_str(r_in, base.state) ||
+                !read_str(r_in, base.county) || !read_str(r_in, base.city) ||
+                !read_str(r_in, base.postcode)) {
+                break;
+            }
+            std::uint32_t ncnt = 0;
+            if (!read_pod(r_in, ncnt) || ncnt < 2) break;
+            nids.resize(ncnt);
+            pts.resize(ncnt);
+            if (!r_in.read(reinterpret_cast<char*>(nids.data()), static_cast<std::streamsize>(ncnt * sizeof(std::int64_t))) ||
+                !r_in.read(reinterpret_cast<char*>(pts.data()), static_cast<std::streamsize>(ncnt * sizeof(FixedPoint)))) {
+                break;
+            }
+
+            if (base.ref.empty()) {
+                auto it = way_route_refs.find(way_id);
+                if (it != way_route_refs.end()) {
+                    base.ref = it->second;
+                }
+            }
+
+            split_idx.clear();
+            split_idx.push_back(0);
+            for (std::size_t i = 1; i + 1 < ncnt; ++i) {
+                std::int64_t nid = nids[i];
+                auto deg_it = routable_node_degree.find(nid);
+                bool is_junc = (deg_it != routable_node_degree.end() && deg_it->second >= 2);
+                if (is_junc || restriction_via_nodes.find(nid) != restriction_via_nodes.end()) {
+                    split_idx.push_back(i);
+                }
+            }
+            split_idx.push_back(ncnt - 1);
+            for (std::size_t k = 0; k + 1 < split_idx.size(); ++k) {
+                std::size_t s = split_idx[k];
+                std::size_t e = split_idx[k + 1];
+                if (nids[s] == nids[e] && e - s >= 2) {
+                    split_idx.insert(split_idx.begin() + static_cast<std::ptrdiff_t>(k + 1), (s + e) / 2);
+                    ++k;
+                }
+            }
+
+            for (std::size_t k = 0; k + 1 < split_idx.size(); ++k) {
+                std::size_t s = split_idx[k];
+                std::size_t e = split_idx[k + 1];
+                if (e <= s || (e - s == 1 && nids[s] == nids[e])) continue;
+
+                RoadSegment seg = base;
+                seg.start_node_id = nids[s];
+                seg.end_node_id = nids[e];
+                seg.points.assign(pts.begin() + static_cast<std::ptrdiff_t>(s),
+                                  pts.begin() + static_cast<std::ptrdiff_t>(e + 1));
+                for (const auto& fp : seg.points) {
+                    result.summary.min_lat_e5 = std::min(result.summary.min_lat_e5, fp.lat_e5);
+                    result.summary.max_lat_e5 = std::max(result.summary.max_lat_e5, fp.lat_e5);
+                    result.summary.min_lon_e5 = std::min(result.summary.min_lon_e5, fp.lon_e5);
+                    result.summary.max_lon_e5 = std::max(result.summary.max_lon_e5, fp.lon_e5);
+                }
+                seg.points = prune_collinear(seg.points, 0.5);
+
+                const FixedPoint& mid = seg.points[seg.points.size() / 2];
+                if (seg.city.empty() || seg.state.empty() || seg.county.empty() || seg.country.empty()) {
+                    auto adm = result.admin_index.lookup(mid.lat_e5, mid.lon_e5);
+                    if (seg.city.empty()) seg.city = !adm.city.empty() ? adm.city : cfg.default_city;
+                    if (seg.state.empty()) seg.state = !adm.state.empty() ? adm.state : cfg.default_state;
+                    if (seg.county.empty()) seg.county = !adm.county.empty() ? adm.county : cfg.default_county;
+                    if (seg.country.empty()) seg.country = !adm.country.empty() ? adm.country : RoutingSemantics::normalize_country_code(cfg.default_country);
+                }
+                seg.postcode = normalize_postcode_list(seg.postcode, seg.country);
+
+                road_spiller.write_road(QuadtreeCode::coarse_tile_id(mid.lat_e5, mid.lon_e5), seg);
+                ++result.summary.road_segments;
+            }
+        }
+    }
+    std::filesystem::remove(routable_tmp_path, ec);
+
+    road_spiller.flush();
+    addr_spiller.flush();
+    poi_spiller.flush();
+    minimap_spiller.flush();
+
+    return result;
+}
+
+} // namespace osm2sync

@@ -77,54 +77,34 @@ jobs:
       max-parallel: 1
       matrix:
         include:
-          - name: us-northeast
-            url: https://download.geofabrik.de/north-america/us-northeast-latest.osm.pbf
+          - name: north-america
+            url: https://download.geofabrik.de/north-america-latest.osm.pbf
             region: NA
             subregion: NA_UC
-            country: USA
-            state: NY
-          - name: us-midwest
-            url: https://download.geofabrik.de/north-america/us-midwest-latest.osm.pbf
-            region: NA
-            subregion: NA_UC
-            country: USA
-            state: IL
-          - name: us-south
-            url: https://download.geofabrik.de/north-america/us-south-latest.osm.pbf
-            region: NA
-            subregion: NA_UC
-            country: USA
-            state: NC
-          - name: us-west
-            url: https://download.geofabrik.de/north-america/us-west-latest.osm.pbf
-            region: NA
-            subregion: NA_UC
-            country: USA
-            state: CA
-          - name: great-britain
-            url: https://download.geofabrik.de/europe/great-britain-latest.osm.pbf
+          - name: europe
+            url: https://download.geofabrik.de/europe-latest.osm.pbf
             region: EU
             subregion: EU
-            country: GBR
-            state: ''
-          - name: germany
-            url: https://download.geofabrik.de/europe/germany-latest.osm.pbf
+          - name: asia
+            url: https://download.geofabrik.de/asia-latest.osm.pbf
+            region: NA
+            subregion: NA_UC
+          - name: south-america
+            url: https://download.geofabrik.de/south-america-latest.osm.pbf
+            region: NA
+            subregion: NA_UC
+          - name: africa
+            url: https://download.geofabrik.de/africa-latest.osm.pbf
             region: EU
             subregion: EU
-            country: DEU
-            state: ''
-          - name: france
-            url: https://download.geofabrik.de/europe/france-latest.osm.pbf
-            region: EU
-            subregion: EU
-            country: FRA
-            state: ''
           - name: australia-oceania
             url: https://download.geofabrik.de/australia-oceania-latest.osm.pbf
             region: ANZ
             subregion: ANZ
-            country: AUS
-            state: ''
+          - name: central-america
+            url: https://download.geofabrik.de/central-america-latest.osm.pbf
+            region: NA
+            subregion: NA_UC
 
     steps:
       - name: Check if region is selected
@@ -142,20 +122,13 @@ jobs:
       - name: Clean previous work directories
         if: steps.filter.outputs.run == 'true'
         run: |
-          rm -rf work dist cli-dist /tmp/osm-java-tmp
-          mkdir -p /tmp/osm-java-tmp
+          rm -rf work dist cli-dist /tmp/osm2sync-tmp
+          mkdir -p /tmp/osm2sync-tmp
           df -h /work /tmp
 
       - name: Checkout repository (for assets/)
         if: steps.filter.outputs.run == 'true'
         uses: actions/checkout@v7
-
-      - name: Set up Java 21
-        if: steps.filter.outputs.run == 'true'
-        uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '21'
 
       - name: Download latest CLI release
         if: steps.filter.outputs.run == 'true'
@@ -168,7 +141,7 @@ jobs:
             --pattern "open-gen2-maps-*.tar.gz" \
             --dir cli-dist
           tar -xzf cli-dist/open-gen2-maps-*.tar.gz -C cli-dist --strip-components=1
-          chmod +x cli-dist/bin/open-gen2-maps
+          chmod +x cli-dist/bin/osm2sync
 
       - name: Download OSM extract
         id: osm
@@ -227,24 +200,17 @@ jobs:
 
       - name: Compile SD card image
         if: steps.filter.outputs.run == 'true'
-        env:
-          JAVA_OPTS: '-Xmx12g -XX:+ExitOnOutOfMemoryError -Djava.io.tmpdir=/tmp/osm-java-tmp'
         run: |
-          STATE_ARGS=()
-          if [[ -n "${{ matrix.state }}" ]]; then
-            STATE_ARGS=(--state "${{ matrix.state }}")
-          fi
-          cli-dist/bin/open-gen2-maps compile \
-            --osm "${{ steps.osm.outputs.osm_file }}" \
-            --out "work/card" \
+          cli-dist/bin/osm2sync \
+            --input "${{ steps.osm.outputs.osm_file }}" \
+            --output "work/card" \
             --assets assets \
             --region "${{ matrix.region }}" \
             --subregion "${{ matrix.subregion }}" \
             --version "${{ needs.prepare.outputs.osm_version }}" \
-            --country "${{ matrix.country }}" \
-            "${STATE_ARGS[@]}" \
-            --rocksdb \
-            --streaming
+            --map-date "${{ needs.prepare.outputs.map_date }}" \
+            --work-dir /tmp/osm2sync-tmp \
+            --threads 6
           if [[ "${{ steps.osm.outputs.use_cache }}" != "true" ]]; then
             rm -f "${{ steps.osm.outputs.osm_file }}"
           fi
@@ -311,14 +277,18 @@ jobs:
             Pre-compiled Ford SYNC 2 / MyFord Touch navigation SD card archives built from OpenStreetMap data (`${{ needs.prepare.outputs.map_date }}`) using CLI `${{ needs.prepare.outputs.cli_tag }}`.
 
             ### Regions Included
-            - **North America (`NA`)**: `us-northeast`, `us-midwest`, `us-south`, `us-west`
-            - **Europe (`EU`)**: `great-britain`, `germany`, `france`
-            - **Australia & New Zealand (`ANZ`)**: `australia-oceania`
+            - **North America**: `north-america`
+            - **Europe**: `europe`
+            - **Asia**: `asia`
+            - **South America**: `south-america`
+            - **Africa**: `africa`
+            - **Australia & Oceania**: `australia-oceania`
+            - **Central America**: `central-america`
 
             *(If an archive exceeds GitHub's 2 GiB per-file limit, it is split into `.zip` + `.z01`, `.z02`, ... — extract with 7-Zip or `zip -F` / `unzip`.)*
 
             ### Installation to Your SD Card
-            1. Format a 32 GB+ SD card as **FAT32** (or **exFAT** if supported by your SYNC 2 unit, though FAT32 is recommended).
+            1. Format a 64 GB+ SD card as **exFAT** (required for continental cards whose `v0.92` minimap files exceed 4 GiB; **FAT32** works for smaller regions).
             2. Unzip the archive directly into the **root** of the SD card so `Data/` and `Version.txt` sit at the top level.
             3. **Important — Supply your own `SdCard.key`:**
                The archive does **not** include `SdCard.key`. Your head unit will reject the card unless a valid `SdCard.key` matching your physical SD card's internal CID Product Serial Number (PSN) is placed at the card root. `open-gen2-maps` does not distribute keys or generate `SdCard.key` files; keep the `SdCard.key` already bound to your existing physical SD card or use an external tool separately.

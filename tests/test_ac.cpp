@@ -1,0 +1,258 @@
+#include "osm2sync/ac_compiler.hpp"
+#include "osm2sync/codec.hpp"
+#include "osm2sync/lmore_compiler.hpp"
+#include "osm2sync/osm_reader.hpp"
+#include "osm2sync/packager.hpp"
+#include "osm2sync/tile_spiller.hpp"
+#include "osm2sync/types.hpp"
+
+#include <gtest/gtest.h>
+#include <libdeflate.h>
+
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+namespace {
+
+namespace fs = std::filesystem;
+
+std::uint16_t rd_u16_le(const std::uint8_t* p) {
+    return static_cast<std::uint16_t>(p[0] | (static_cast<std::uint16_t>(p[1]) << 8));
+}
+
+std::uint32_t rd_u24_le(const std::uint8_t* p) {
+    return static_cast<std::uint32_t>(p[0]) |
+           (static_cast<std::uint32_t>(p[1]) << 8) |
+           (static_cast<std::uint32_t>(p[2]) << 16);
+}
+
+std::uint32_t rd_u32_le(const std::uint8_t* p) {
+    std::uint32_t v = 0;
+    std::memcpy(&v, p, 4);
+    return v;
+}
+
+std::vector<std::uint8_t> read_all(const fs::path& p) {
+    std::ifstream is(p, std::ios::binary | std::ios::ate);
+    EXPECT_TRUE(is.is_open());
+    std::streamsize sz = is.tellg();
+    is.seekg(0);
+    std::vector<std::uint8_t> buf(static_cast<std::size_t>(sz));
+    if (sz > 0) {
+        is.read(reinterpret_cast<char*>(buf.data()), sz);
+    }
+    return buf;
+}
+
+TEST(AcCompilerTest, BuildsValidAcBinWithHousesAndIntersections) {
+    fs::path tmp = fs::temp_directory_path() / "osm2sync_test_ac";
+    std::error_code ec;
+    fs::remove_all(tmp, ec);
+    fs::create_directories(tmp);
+
+    osm2sync::OsmReader::Result osm_data;
+    osm_data.summary.work_dir = tmp.string();
+    osm_data.summary.num_buckets = 4;
+    osm_data.summary.min_lat_e5 = 3577000;
+    osm_data.summary.max_lat_e5 = 3580000;
+    osm_data.summary.min_lon_e5 = -7865000;
+    osm_data.summary.max_lon_e5 = -7862000;
+
+    {
+        osm2sync::TileSpillWriter road_writer(tmp.string(), "roads", 4);
+        osm2sync::RoadSegment s1;
+        s1.osm_way_id = 1001;
+        s1.start_node_id = 10;
+        s1.end_node_id = 11;
+        s1.name = "Hillsborough Street";
+        s1.country = "US";
+        s1.state = "NC";
+        s1.city = "Raleigh";
+        s1.postcode = "27601";
+        s1.points = {{3578000, -7864000}, {3578100, -7863800}};
+        road_writer.write_road(0, s1);
+
+        osm2sync::RoadSegment s2;
+        s2.osm_way_id = 1002;
+        s2.start_node_id = 11; // shares node 11 -> intersection!
+        s2.end_node_id = 12;
+        s2.name = "Fayetteville Street";
+        s2.country = "USA";
+        s2.state = "NC";
+        s2.city = "Raleigh";
+        s2.postcode = "27601";
+        s2.points = {{3578100, -7863800}, {3577500, -7863800}};
+        road_writer.write_road(0, s2);
+
+        osm2sync::RoadSegment s3;
+        s3.osm_way_id = 1003;
+        s3.start_node_id = 20;
+        s3.end_node_id = 21;
+        s3.name = "Main Street";
+        s3.country = "USA";
+        s3.state = "NC";
+        s3.city = "Durham";
+        s3.postcode = "27701";
+        s3.points = {{3599400, -7889800}, {3599500, -7889600}};
+        road_writer.write_road(1, s3);
+        road_writer.flush();
+    }
+
+    {
+        osm2sync::TileSpillWriter addr_writer(tmp.string(), "addr", 4);
+        osm2sync::AddressPoint ap1;
+        ap1.osm_id = 5001;
+        ap1.lat_e5 = 3578050;
+        ap1.lon_e5 = -7863900;
+        ap1.house_number = "100";
+        ap1.street = "Hillsborough St."; // tests canonical street key matching!
+        ap1.city = "Raleigh";
+        ap1.state = "NC";
+        ap1.country = "USA";
+        ap1.postcode = "27601";
+        addr_writer.write_address(0, ap1);
+        addr_writer.flush();
+    }
+
+    fs::path placements_path = tmp / "placements.bin";
+    {
+        std::ofstream pfs(placements_path, std::ios::binary);
+        for (std::uint32_t i = 0; i < 3; ++i) {
+            osm2sync::EdgePlacement ep{100 + i, static_cast<std::uint16_t>(i), 0};
+            pfs.write(reinterpret_cast<const char*>(&ep), sizeof(ep));
+        }
+    }
+
+    osm2sync::LmoreCompiler::Result lmore_res;
+    lmore_res.placements_file = placements_path.string();
+
+    osm2sync::CompileConfig cfg;
+    cfg.work_dir = tmp.string();
+    cfg.default_country = "USA";
+    cfg.default_state = "NC";
+    cfg.default_city = "Raleigh";
+
+    osm2sync::RegionProfile profile = osm2sync::RegionProfile::from_strings("NA", "NA_UC");
+    fs::path ac_out = tmp / "ac.bin";
+
+    auto res = osm2sync::AcCompiler::compile(osm_data, lmore_res, ac_out.string(), profile, cfg);
+    EXPECT_EQ(res.street_count, 3u);
+    EXPECT_EQ(res.house_points, 1u);
+    EXPECT_EQ(res.intersections, 1u);
+    EXPECT_GT(res.bytes_written, 28u);
+
+    auto bin = read_all(ac_out);
+    ASSERT_EQ(bin.size(), res.bytes_written);
+    EXPECT_EQ(rd_u32_le(bin.data()), 0xABF7D712u);
+    EXPECT_EQ(rd_u16_le(bin.data() + 4), 0x0063u);
+    EXPECT_EQ(rd_u16_le(bin.data() + 6), 4u); // names_per_record == 4 when house points present
+    std::uint32_t packed_counts = rd_u32_le(bin.data() + 8);
+    std::uint32_t sec_count = packed_counts & 0xFFu;
+    EXPECT_EQ(sec_count, 2u); // Section 0 + 1 regional section (NC)
+    EXPECT_EQ(rd_u16_le(bin.data() + 12), 2u);  // version_major
+    EXPECT_EQ(rd_u16_le(bin.data() + 14), 11u); // version_minor
+    EXPECT_EQ(rd_u32_le(bin.data() + 20), static_cast<std::uint32_t>(bin.size()));
+
+    // Verify section headers, terminal entries, and IEEE CRC-32
+    for (std::uint32_t si = 0; si < sec_count; ++si) {
+        std::uint32_t sec_off = rd_u32_le(bin.data() + 28 + si * 8);
+        std::uint32_t page_cnt = rd_u32_le(bin.data() + 28 + si * 8 + 4);
+        std::uint32_t sec_end = (si + 1 < sec_count)
+                                    ? rd_u32_le(bin.data() + 28 + (si + 1) * 8)
+                                    : static_cast<std::uint32_t>(bin.size());
+        std::uint32_t sec_size = sec_end - sec_off;
+
+        std::uint32_t grp_cnt = (si == 0) ? 13u : 24u;
+        std::uint32_t payload_rel = 12u + grp_cnt * 4u + (page_cnt + 1u) * 8u;
+        std::uint32_t stored_crc = rd_u32_le(bin.data() + sec_off + 4);
+        std::uint32_t computed_crc = libdeflate_crc32(
+            0, bin.data() + sec_off + payload_rel, sec_size - payload_rel);
+        EXPECT_EQ(stored_crc, computed_crc);
+
+        std::uint32_t term_size = rd_u32_le(bin.data() + sec_off + 12u + grp_cnt * 4u + page_cnt * 8u);
+        std::uint32_t term_zero = rd_u32_le(bin.data() + sec_off + 12u + grp_cnt * 4u + page_cnt * 8u + 4u);
+        EXPECT_EQ(term_size, sec_size);
+        EXPECT_EQ(term_zero, 0u);
+    }
+
+    // Verify Section 0 Group 0 (12-byte country record)
+    std::uint32_t sec0_off = rd_u32_le(bin.data() + 28);
+    std::uint32_t g0_desc = rd_u32_le(bin.data() + sec0_off + 12);
+    std::uint32_t g0_page_cnt = (g0_desc >> 15) & 0x1FFFFu;
+    EXPECT_EQ(g0_page_cnt, 1u);
+    std::uint32_t g0_p0_enc = rd_u32_le(bin.data() + sec0_off + 12 + 13 * 4);
+    EXPECT_EQ(g0_p0_enc & 0x80000000u, 0u); // 12 bytes -> uncompressed
+    std::uint32_t g0_p0_off = sec0_off + (g0_p0_enc & 0x7FFFFFFFu);
+    std::string iso(reinterpret_cast<const char*>(bin.data() + g0_p0_off + 8), 3);
+    EXPECT_EQ(iso, "USA");
+
+    // Verify Section 1 Group 13 (house point) exists
+    std::uint32_t sec1_off = rd_u32_le(bin.data() + 28 + 8);
+    std::uint32_t g13_desc = rd_u32_le(bin.data() + sec1_off + 12 + 13 * 4);
+    std::uint32_t g13_page_cnt = (g13_desc >> 15) & 0x1FFFFu;
+    EXPECT_EQ(g13_page_cnt, 1u);
+
+    // Verify Section 1 Group 16 (intersection coord) exists
+    std::uint32_t g16_desc = rd_u32_le(bin.data() + sec1_off + 12 + 16 * 4);
+    std::uint32_t g16_page_cnt = (g16_desc >> 15) & 0x1FFFFu;
+    EXPECT_EQ(g16_page_cnt, 1u);
+    std::uint32_t g16_start = g16_desc & 0x7FFFu;
+    std::uint32_t g16_p0_enc = rd_u32_le(bin.data() + sec1_off + 12 + 24 * 4 + g16_start * 8);
+    std::uint32_t g16_p0_off = sec1_off + (g16_p0_enc & 0x7FFFFFFFu);
+    // 1 intersection -> 6-byte header + 3-byte delta
+    EXPECT_EQ(rd_u16_le(bin.data() + g16_p0_off + 4), 1u);
+    EXPECT_EQ(rd_u24_le(bin.data() + g16_p0_off + 6) & 0xFFFFFFu,
+              rd_u24_le(bin.data() + g16_p0_off + 6));
+
+    fs::remove_all(tmp, ec);
+}
+
+TEST(PackagerTest, WritesCardMetadataAndTrafficData) {
+    fs::path tmp = fs::temp_directory_path() / "osm2sync_test_pkg";
+    std::error_code ec;
+    fs::remove_all(tmp, ec);
+    fs::path data_dir = tmp / "Data";
+    fs::path lmore_dir = data_dir / "lmore_data";
+    fs::create_directories(lmore_dir);
+
+    osm2sync::RegionProfile profile = osm2sync::RegionProfile::from_strings("NA", "NA_UC");
+    osm2sync::Packager::write_version_txt(tmp.string(), "NA", "NA_UC", "OSM1", "20261209");
+    osm2sync::Packager::write_part_no_and_opt_out(tmp.string(), "OSM-001", "US-NORTH");
+    osm2sync::Packager::write_adas_absent(lmore_dir.string());
+    osm2sync::Packager::write_layer_info_txt(
+        lmore_dir.string(), "20261209", {100, 20, 0, 0, 0, 0},
+        3500000, 3600000, -7900000, -7800000, "NA");
+    osm2sync::Packager::write_shortcut_weights(data_dir.string(), "NA", {1, 2, 3, 4}, {});
+    osm2sync::Packager::write_dynamic_speed_traffic_data(data_dir.string(), profile);
+    osm2sync::Packager::write_manifest_txt(lmore_dir.string(), "20261209", profile, true, true, true, true);
+    osm2sync::Packager::write_md5_manifest(lmore_dir.string());
+
+    auto ver = read_all(tmp / "Version.txt");
+    std::string ver_s(ver.begin(), ver.end());
+    EXPECT_EQ(ver_s, "Region=NA\r\nSubRegion=NA_UC\r\nVersion=OSM1\r\nMap=20261209");
+
+    EXPECT_TRUE(fs::exists(tmp / "DONTINDX.MSA"));
+    EXPECT_EQ(fs::file_size(tmp / "DONTINDX.MSA"), 0u);
+    EXPECT_EQ(fs::file_size(lmore_dir / "adas.binary"), 11u);
+    EXPECT_TRUE(fs::exists(data_dir / "shortcut_weight" / "rcm_eco.xml"));
+    EXPECT_TRUE(fs::exists(data_dir / "shortcut_weight" / "wolverineeco_weight.binary"));
+    EXPECT_TRUE(fs::exists(data_dir / "traffic_data" / "global_edge_pattern.binary"));
+    EXPECT_TRUE(fs::exists(data_dir / "traffic_data" / "compiler-na.tmdb"));
+    EXPECT_TRUE(fs::exists(data_dir / "traffic_data" / "compiler-na1.tmdb"));
+    EXPECT_TRUE(fs::exists(lmore_dir / "md5manifest.txt"));
+
+    auto sc = read_all(data_dir / "traffic_data" / "compiler-na.tmdb");
+    ASSERT_GT(sc.size(), 16u);
+    EXPECT_EQ(sc[0], 0xFEu);
+    EXPECT_EQ(sc[1], 'D');
+    EXPECT_EQ(sc[2], 'M');
+    EXPECT_EQ(sc[3], 'T');
+
+    fs::remove_all(tmp, ec);
+}
+
+} // namespace

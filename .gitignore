@@ -7,7 +7,8 @@
 # have taken it. Without the slash this covers both.
 /samples
 
-# build outputs
+# build outputs & legacy Java compiler (kept on disk)
+/java
 *.exe
 *.dll
 *.obj

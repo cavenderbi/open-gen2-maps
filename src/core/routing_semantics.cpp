@@ -1,0 +1,315 @@
+#include "osm2sync/routing_semantics.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdlib>
+
+namespace osm2sync {
+
+namespace {
+
+std::string trim_lower(const std::string& s) {
+    std::size_t start = 0;
+    while (start < s.size() && std::isspace(static_cast<unsigned char>(s[start]))) {
+        ++start;
+    }
+    std::size_t end = s.size();
+    while (end > start && std::isspace(static_cast<unsigned char>(s[end - 1]))) {
+        --end;
+    }
+    std::string out;
+    out.reserve(end - start);
+    for (std::size_t i = start; i < end; ++i) {
+        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(s[i]))));
+    }
+    return out;
+}
+
+std::string trim_upper(const std::string& s) {
+    std::size_t start = 0;
+    while (start < s.size() && std::isspace(static_cast<unsigned char>(s[start]))) {
+        ++start;
+    }
+    std::size_t end = s.size();
+    while (end > start && std::isspace(static_cast<unsigned char>(s[end - 1]))) {
+        --end;
+    }
+    std::string out;
+    out.reserve(end - start);
+    for (std::size_t i = start; i < end; ++i) {
+        out.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(s[i]))));
+    }
+    return out;
+}
+
+const std::string* find_tag(const std::unordered_map<std::string, std::string>& tags, const char* key) {
+    auto it = tags.find(key);
+    return it == tags.end() ? nullptr : &it->second;
+}
+
+bool is_default_motorcar_drivable(const std::string& hw) {
+    return hw == "motorway" || hw == "motorway_link" ||
+           hw == "trunk" || hw == "trunk_link" ||
+           hw == "primary" || hw == "primary_link" ||
+           hw == "secondary" || hw == "secondary_link" ||
+           hw == "tertiary" || hw == "tertiary_link" ||
+           hw == "unclassified" || hw == "residential" ||
+           hw == "living_street" || hw == "service" || hw == "road";
+}
+
+bool is_access_denied(const std::unordered_map<std::string, std::string>& tags) {
+    static constexpr const char* kKeys[] = {"motorcar", "motor_vehicle", "vehicle", "access"};
+    for (const char* key : kKeys) {
+        if (const std::string* val = find_tag(tags, key)) {
+            std::string v = trim_lower(*val);
+            if (v == "yes" || v == "permissive" || v == "designated" || v == "destination") {
+                return false;
+            }
+            if (v == "no" || v == "agricultural" || v == "forestry" ||
+                v == "private" || v == "customers" || v == "delivery") {
+                return true;
+            }
+            return false;
+        }
+    }
+    return false;
+}
+
+int default_speed_kph(const std::string& hw, const RegionProfile& profile) {
+    if (profile.region_code == "EU") {
+        if (hw == "motorway") return 130;
+        if (hw == "trunk") return 120;
+        if (hw == "primary") return 100;
+        if (hw == "motorway_link" || hw == "trunk_link" || hw == "primary_link" ||
+            hw == "secondary" || hw == "secondary_link" || hw == "tertiary") return 80;
+        if (hw == "tertiary_link" || hw == "unclassified" || hw == "residential" || hw == "road") return 50;
+        if (hw == "living_street") return 20;
+        if (hw == "service") return 15;
+        return 50;
+    }
+    if (profile.region_code == "ANZ") {
+        if (hw == "motorway") return 110;
+        if (hw == "trunk") return 100;
+        if (hw == "primary" || hw == "secondary" || hw == "motorway_link" || hw == "trunk_link") return 80;
+        if (hw == "primary_link" || hw == "secondary_link" || hw == "tertiary") return 60;
+        if (hw == "tertiary_link" || hw == "unclassified" || hw == "residential" || hw == "road") return 50;
+        if (hw == "living_street") return 20;
+        if (hw == "service") return 15;
+        return 50;
+    }
+    // NAUC
+    if (hw == "motorway") return 105;
+    if (hw == "trunk" || hw == "primary") return 80;
+    if (hw == "motorway_link" || hw == "trunk_link") return 70;
+    if (hw == "secondary" || hw == "primary_link") return 65;
+    if (hw == "tertiary" || hw == "secondary_link") return 55;
+    if (hw == "residential" || hw == "living_street" || hw == "tertiary_link" || hw == "unclassified") return 40;
+    if (hw == "service") return 15;
+    return 45;
+}
+
+int parse_maxspeed_kph(const std::string& raw) {
+    std::string s = trim_lower(raw);
+    if (s.empty()) {
+        return 0;
+    }
+    bool is_mph = false;
+    if (s.size() >= 3 && s.compare(s.size() - 3, 3, "mph") == 0) {
+        is_mph = true;
+        s = trim_lower(s.substr(0, s.size() - 3));
+    } else if (s.size() >= 4 && s.compare(s.size() - 4, 4, "km/h") == 0) {
+        s = trim_lower(s.substr(0, s.size() - 4));
+    } else if (s.size() >= 3 && s.compare(s.size() - 3, 3, "kmh") == 0) {
+        s = trim_lower(s.substr(0, s.size() - 3));
+    }
+    if (s.empty()) {
+        return 0;
+    }
+    char* endptr = nullptr;
+    double val = std::strtod(s.c_str(), &endptr);
+    if (endptr == s.c_str() || *endptr != '\0' || !std::isfinite(val) || val <= 0.0) {
+        return 0;
+    }
+    if (is_mph) {
+        val *= 1.60934;
+    }
+    int kph = static_cast<int>(std::llround(val));
+    if (kph <= 0) {
+        return 0;
+    }
+    return std::min(255, kph);
+}
+
+std::uint8_t speed_category_for_kph(int kmh) {
+    if (kmh >= 110) return 2;
+    if (kmh >= 90) return 3;
+    if (kmh >= 70) return 4;
+    if (kmh >= 50) return 5;
+    if (kmh >= 35) return 6;
+    return 7;
+}
+
+std::uint8_t estimate_speed_category(const std::string& hw, int parsed_kph, const RegionProfile& profile) {
+    if (parsed_kph > 0) {
+        return speed_category_for_kph(parsed_kph);
+    }
+    if (profile.region_code != "NA") {
+        return speed_category_for_kph(default_speed_kph(hw, profile));
+    }
+    if (hw == "motorway") return 2;
+    if (hw == "trunk" || hw == "motorway_link") return 3;
+    if (hw == "primary" || hw == "trunk_link") return 4;
+    if (hw == "secondary" || hw == "primary_link") return 5;
+    if (hw == "tertiary" || hw == "secondary_link") return 6;
+    return 7;
+}
+
+std::uint8_t parse_lane_count(const std::unordered_map<std::string, std::string>& tags) {
+    const std::string* lanes_str = find_tag(tags, "lanes");
+    if (!lanes_str || lanes_str->empty()) {
+        return 0;
+    }
+    char* endptr = nullptr;
+    long v = std::strtol(lanes_str->c_str(), &endptr, 10);
+    if (endptr == lanes_str->c_str() || v <= 0) {
+        return 0;
+    }
+    return static_cast<std::uint8_t>(std::min<long>(255, v));
+}
+
+} // namespace
+
+RoutingSemantics::RoadClassification RoutingSemantics::classify_way(
+    const RegionProfile& profile,
+    const std::unordered_map<std::string, std::string>& tags) {
+    RoadClassification out;
+
+    const std::string* hw_ptr = find_tag(tags, "highway");
+    if (!hw_ptr || hw_ptr->empty()) {
+        return out;
+    }
+    const std::string& hw = *hw_ptr;
+
+    if (hw == "service") {
+        if (const std::string* svc = find_tag(tags, "service")) {
+            if (*svc == "parking_aisle" || *svc == "driveway" ||
+                *svc == "drive-through" || *svc == "emergency_access") {
+                return out;
+            }
+        }
+    }
+    if (!is_default_motorcar_drivable(hw)) {
+        return out;
+    }
+    if (const std::string* area = find_tag(tags, "area")) {
+        if (*area == "yes") {
+            return out;
+        }
+    }
+    if (is_access_denied(tags)) {
+        return out;
+    }
+
+    out.routable = true;
+
+    bool is_roundabout = false;
+    if (const std::string* junc = find_tag(tags, "junction")) {
+        is_roundabout = (*junc == "roundabout" || *junc == "circular");
+    }
+    bool is_link = hw.size() >= 5 && hw.compare(hw.size() - 5, 5, "_link") == 0;
+
+    std::uint8_t road_type = 6;
+    if (hw == "motorway" || hw == "motorway_link") road_type = 0;
+    else if (hw == "trunk" || hw == "trunk_link") road_type = 1;
+    else if (hw == "primary" || hw == "primary_link") road_type = 2;
+    else if (hw == "secondary" || hw == "secondary_link") road_type = 3;
+    else if (hw == "tertiary" || hw == "tertiary_link") road_type = 4;
+    else if (hw == "unclassified") road_type = 5;
+    else if (hw == "residential" || hw == "living_street") road_type = 6;
+    else if (hw == "service" || hw == "road") road_type = 7;
+
+    std::uint8_t sub_type = is_roundabout ? 0 : (is_link ? 3 : 1);
+    if (is_roundabout && road_type == 8) {
+        road_type = 7;
+    }
+
+    int parsed_kph = 0;
+    if (const std::string* ms = find_tag(tags, "maxspeed")) {
+        parsed_kph = parse_maxspeed_kph(*ms);
+    }
+    int kph = parsed_kph > 0 ? parsed_kph : default_speed_kph(hw, profile);
+    std::uint8_t speed_class = estimate_speed_category(hw, parsed_kph, profile);
+
+    std::uint8_t priority = 4;
+    if (road_type == 0 || road_type == 1) priority = 1;
+    else if (road_type == 2 || road_type == 3) priority = 2;
+    else if (road_type == 4) priority = 3;
+
+    out.attr_b0 = 0x00;
+    out.attr_b1 = static_cast<std::uint8_t>((speed_class & 0x0Fu) | ((priority & 0x07u) << 4));
+    out.attr_b2 = static_cast<std::uint8_t>((road_type & 0x0Fu) | ((sub_type & 0x0Fu) << 4));
+    out.speed_class = speed_class;
+    out.road_type = road_type;
+    out.form_of_way = sub_type;
+    out.speed_limit_kph = static_cast<std::uint8_t>(std::clamp(kph, 1, 255));
+    out.lane_count = parse_lane_count(tags);
+
+    std::uint8_t flags = 0;
+    const std::string* oneway = find_tag(tags, "oneway");
+    if (!oneway) {
+        if (is_roundabout || hw == "motorway" || hw == "motorway_link") {
+            flags |= (1u << 0);
+        } else if (hw == "trunk_link" && (profile.region_code == "EU" || profile.region_code == "ANZ")) {
+            flags |= (1u << 0);
+        } else if (hw == "trunk" && profile.region_code == "EU") {
+            const std::string* mr = find_tag(tags, "motorroad");
+            const std::string* dc = find_tag(tags, "dual_carriageway");
+            if (mr && dc && trim_lower(*mr) == "yes" && trim_lower(*dc) == "yes") {
+                flags |= (1u << 0);
+            }
+        }
+    } else {
+        std::string ow = trim_lower(*oneway);
+        if (ow == "yes" || ow == "true" || ow == "1") {
+            flags |= (1u << 0);
+        } else if (ow == "-1" || ow == "reverse") {
+            flags |= (1u << 1);
+        }
+    }
+
+    if (const std::string* toll = find_tag(tags, "toll")) {
+        if (*toll == "yes") flags |= (1u << 2);
+    }
+    if (const std::string* route = find_tag(tags, "route")) {
+        if (*route == "ferry") flags |= (1u << 3);
+    }
+    if (is_roundabout) {
+        flags |= (1u << 4);
+    }
+    if (const std::string* bridge = find_tag(tags, "bridge")) {
+        if (*bridge != "no") flags |= (1u << 5);
+    }
+    if (const std::string* tunnel = find_tag(tags, "tunnel")) {
+        if (*tunnel != "no") flags |= (1u << 6);
+    }
+    out.flags = flags;
+
+    return out;
+}
+
+std::string RoutingSemantics::normalize_country_code(const std::string& raw) {
+    std::string upper = trim_upper(raw);
+    if (upper.empty()) return "";
+    if (upper == "US") return "USA";
+    if (upper == "CA") return "CAN";
+    if (upper == "MX") return "MEX";
+    if (upper == "GB" || upper == "UK") return "GBR";
+    if (upper == "DE") return "DEU";
+    if (upper == "FR") return "FRA";
+    if (upper == "AU") return "AUS";
+    if (upper == "NZ") return "NZL";
+    return upper;
+}
+
+} // namespace osm2sync
