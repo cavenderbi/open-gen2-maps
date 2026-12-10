@@ -1855,7 +1855,7 @@ HierarchyPlan plan_hierarchy(const EdgeCache& edge_cache, const std::vector<std:
         std::int16_t spd = edge_cache.max_speed_kph[ei];
         double kph = std::max(10.0, static_cast<double>(spd));
         int raw_len = std::max(1, edge_cache.length_metres[ei]);
-        double fastest = std::max(1.0, (raw_len / (kph * 1000.0 / 3600.0)) * 10.0);
+        double fastest = std::max(1.0, raw_len / (kph * 1000.0 / 3600.0));
 
         ChEdge ce;
         ce.id = next_edge_id++;
@@ -2324,7 +2324,7 @@ HierarchyPlan plan_hierarchy(const EdgeCache& edge_cache, const std::vector<std:
             std::int16_t spd = edge_cache.max_speed_kph[ei];
             double kph = std::max(10.0, static_cast<double>(spd));
             int raw_len = std::max(1, edge_cache.length_metres[ei]);
-            double fastest = std::max(1.0, (raw_len / (kph * 1000.0 / 3600.0)) * 10.0);
+            double fastest = std::max(1.0, raw_len / (kph * 1000.0 / 3600.0));
             ChEdge ce;
             ce.id = -(ei + 1);
             ce.level = 0;
@@ -3954,14 +3954,15 @@ LmoreCompiler::Result LmoreCompiler::build_to_directory(
                     const ChEdge& sc = ch_plan.all_edges[oe.edge_vec_idx];
                     int m = static_cast<int>(sc.step_count);
                     std::vector<std::uint8_t> steps(m);
-                    int cur_node = oe.traverse_forward ? sc.start_node_idx : sc.end_node_idx;
-                    int cur_fam = f;
+                    int cur_node = sc.start_node_idx;
+                    int cur_fam = oe.is_outgoing ? f : oe.target_family;
 
                     for (int sp_idx = 0; sp_idx < m; ++sp_idx) {
-                        int k = oe.traverse_forward ? sp_idx : (m - 1 - sp_idx);
+                        int k = sp_idx;
                         const ChEdge& st_edge = ch_plan.all_edges[sc.step_edges[k]];
-                        bool fwd = oe.traverse_forward ? sc.step_forward(k) : !sc.step_forward(k);
+                        bool fwd = sc.step_forward(k);
                         int local_ord = -1;
+                        int next_fam = 0;
                         if (cur_fam == 0) {
                             if (fwd) {
                                 local_ord = base_edge_owned_ord[st_edge.base_edge_idx];
@@ -3970,21 +3971,39 @@ LmoreCompiler::Result LmoreCompiler::build_to_directory(
                                 if (inc_idx < 0) throw std::runtime_error("Missing base incoming ref in step");
                                 local_ord = edge_cache.owned_count(cur_node) + inc_idx;
                             }
+                            next_fam = 0;
                         } else {
-                            const NonbaseNodePlan* cnp = (sp_idx == 0) ? np : ch_plan.get_plan(cur_fam, cur_node);
+                            const NonbaseNodePlan* cnp =
+                                (sp_idx == 0 && oe.is_outgoing) ? np : ch_plan.get_plan(cur_fam, cur_node);
                             local_ord = (st_edge.level == 0)
-                                ? cnp->find_owned_ord_for_inc(st_edge.id, oe.traverse_forward)
+                                ? cnp->find_owned_ord_for_inc(st_edge.id, true)
                                 : cnp->find_owned_ord(st_edge.id, fwd);
-                            if (local_ord < 0) {
-                                local_ord = (st_edge.level == 0)
-                                    ? cnp->find_inc_ord_for_dir(st_edge.id, oe.traverse_forward)
-                                    : cnp->find_inc_ord(st_edge.id);
+                            if (local_ord >= 0) {
+                                next_fam = cnp->owned[static_cast<std::size_t>(local_ord)].target_family;
+                            } else {
+                                auto find_inc = [&](const std::vector<NonbaseIncEntry>& list) {
+                                    for (const auto& ie : list) {
+                                        if (ie.edge_id == st_edge.id) {
+                                            local_ord = ie.list_index;
+                                            next_fam = ie.owner_family;
+                                            return true;
+                                        }
+                                    }
+                                    return false;
+                                };
+                                if (st_edge.level == 0) {
+                                    find_inc(cnp->outgoing);
+                                } else {
+                                    if (!find_inc(cnp->outgoing)) {
+                                        find_inc(cnp->incoming);
+                                    }
+                                }
                             }
                             if (local_ord < 0) throw std::runtime_error("Unresolved nonbase step ordinal");
                         }
                         steps[sp_idx] = static_cast<std::uint8_t>(local_ord & 0xFF);
                         cur_node = fwd ? st_edge.end_node_idx : st_edge.start_node_idx;
-                        cur_fam = ch_plan.family_of(cur_node);
+                        cur_fam = next_fam;
                     }
 
                     std::uint32_t skey = (static_cast<std::uint32_t>(np->local_ord) << 16) | static_cast<std::uint32_t>(oi);
@@ -4033,16 +4052,17 @@ LmoreCompiler::Result LmoreCompiler::build_to_directory(
                     std::int32_t delta = target_rec - cell.record_idx;
 
                     int owner_b = 0, opp_b = 0;
+                    bool bearing_fwd = (oe.is_outgoing == oe.traverse_forward);
                     bool has_len_ext = (e.length_metres > 9999);
                     std::uint64_t len_ext_off = 0;
                     if (has_len_ext) {
-                        auto poly = assemble_polyline(oe.edge_vec_idx, oe.traverse_forward);
+                        auto poly = assemble_polyline(oe.edge_vec_idx, bearing_fwd);
                         owner_b = bearing7(poly.front(), poly[1]);
                         opp_b = bearing7(poly.back(), poly[poly.size() - 2]);
                         len_ext_off = cached_shape_out.position();
                         cached_shape_out.write_vec(encode_cached_shape(poly, e.length_metres));
                     } else {
-                        auto [ob, opb] = compute_endpoint_bearings(oe.edge_vec_idx, oe.traverse_forward);
+                        auto [ob, opb] = compute_endpoint_bearings(oe.edge_vec_idx, bearing_fwd);
                         owner_b = ob;
                         opp_b = opb;
                     }
@@ -4146,7 +4166,7 @@ LmoreCompiler::Result LmoreCompiler::build_to_directory(
                 std::uint64_t prev_fwd = sn.budget_l0_fwd;
                 std::uint64_t prev_bwd = l0_bwd;
                 for (int lvl = 1; lvl <= pair_cnt; ++lvl) {
-                    std::uint64_t min_delta = (lvl == pair_cnt) ? 5000ULL : (10ULL << std::min(lvl - 1, 4));
+                    std::uint64_t min_delta = (lvl >= 5) ? 5000ULL : (50ULL << std::min(lvl - 1, 4));
                     std::uint64_t lf = std::max(prev_fwd + min_delta, static_cast<std::uint64_t>((max_out_lvl[std::min(lvl, f)] + 99) / 100));
                     std::uint64_t lb = std::max(prev_bwd + min_delta, static_cast<std::uint64_t>((max_in_lvl[std::min(lvl, f)] + 99) / 100));
                     sn.budget_level_pairs.emplace_back(lf - prev_fwd, lb - prev_bwd);
