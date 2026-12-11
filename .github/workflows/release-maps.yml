@@ -89,22 +89,10 @@ jobs:
             url: https://download.geofabrik.de/asia-latest.osm.pbf
             region: NA
             subregion: NA_UC
-          - name: south-america
-            url: https://download.geofabrik.de/south-america-latest.osm.pbf
-            region: NA
-            subregion: NA_UC
           - name: africa
             url: https://download.geofabrik.de/africa-latest.osm.pbf
             region: EU
             subregion: EU
-          - name: australia-oceania
-            url: https://download.geofabrik.de/australia-oceania-latest.osm.pbf
-            region: ANZ
-            subregion: ANZ
-          - name: central-america
-            url: https://download.geofabrik.de/central-america-latest.osm.pbf
-            region: NA
-            subregion: NA_UC
 
     steps:
       - name: Check if region is selected
@@ -130,142 +118,91 @@ jobs:
         if: steps.filter.outputs.run == 'true'
         uses: actions/checkout@v7
 
-      - name: Download latest CLI release
+      - name: Compile and package ${{ matrix.name }}
         if: steps.filter.outputs.run == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          mkdir -p cli-dist
-          gh release download "${{ needs.prepare.outputs.cli_tag }}" \
-            --pattern "open-gen2-maps-*.tar.gz" \
-            --dir cli-dist
-          tar -xzf cli-dist/open-gen2-maps-*.tar.gz -C cli-dist --strip-components=1
-          chmod +x cli-dist/bin/osm2sync
+        uses: ./.github/actions/compile-region
+        with:
+          name: ${{ matrix.name }}
+          url: ${{ matrix.url }}
+          region: ${{ matrix.region }}
+          subregion: ${{ matrix.subregion }}
+          cli_tag: ${{ needs.prepare.outputs.cli_tag }}
+          osm_version: ${{ needs.prepare.outputs.osm_version }}
+          map_date: ${{ needs.prepare.outputs.map_date }}
+          map_month: ${{ needs.prepare.outputs.map_month }}
+          threads: "6"
+          github_token: ${{ github.token }}
+          github_repo: ${{ github.repository }}
 
-      - name: Download OSM extract
-        id: osm
+      - name: Upload map artifact
         if: steps.filter.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: map-${{ matrix.name }}
+          path: dist/*
+          retention-days: 1
+
+  build-maps-small:
+    name: Compile ${{ matrix.name }} (GitHub runner)
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: south-america
+            url: https://download.geofabrik.de/south-america-latest.osm.pbf
+            region: NA
+            subregion: NA_UC
+          - name: australia-oceania
+            url: https://download.geofabrik.de/australia-oceania-latest.osm.pbf
+            region: ANZ
+            subregion: ANZ
+          - name: central-america
+            url: https://download.geofabrik.de/central-america-latest.osm.pbf
+            region: NA
+            subregion: NA_UC
+
+    steps:
+      - name: Check if region is selected
+        id: filter
         run: |
-          mkdir -p work
-          if [[ -d /osm-cache && -w /osm-cache ]]; then
-            OSM_FILE="/osm-cache/${{ matrix.name }}-latest.osm.pbf"
-            USE_CACHE=true
+          FILTER="${{ github.event.inputs.regions || 'all' }}"
+          if [[ "$FILTER" == "all" || -z "$FILTER" ]]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          elif [[ ",${FILTER}," == *",${{ matrix.name }},"* ]]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
           else
-            OSM_FILE="work/${{ matrix.name }}.osm.pbf"
-            USE_CACHE=false
-          fi
-          echo "osm_file=${OSM_FILE}" >> "$GITHUB_OUTPUT"
-          echo "use_cache=${USE_CACHE}" >> "$GITHUB_OUTPUT"
-
-          REMOTE_MD5=""
-          if curl -fsSL --connect-timeout 15 "${{ matrix.url }}.md5" -o "${OSM_FILE}.remote.md5" 2>/dev/null; then
-            REMOTE_MD5=$(awk '{print $1}' "${OSM_FILE}.remote.md5")
+            echo "run=false" >> "$GITHUB_OUTPUT"
           fi
 
-          if [[ "$USE_CACHE" == "true" && -f "$OSM_FILE" && -n "$REMOTE_MD5" && -f "${OSM_FILE}.md5" ]]; then
-            LOCAL_MD5=$(awk '{print $1}' "${OSM_FILE}.md5")
-            if [[ "$LOCAL_MD5" == "$REMOTE_MD5" ]]; then
-              echo "Cache hit for ${OSM_FILE} (md5=${REMOTE_MD5})"
-              ls -lh "$OSM_FILE"
-              rm -f "${OSM_FILE}.remote.md5"
-              exit 0
-            fi
-          fi
-
-          if [[ "$USE_CACHE" == "true" && -f "$OSM_FILE" ]]; then
-            if ! command -v pyosmium-up-to-date >/dev/null 2>&1; then
-              sudo apt-get update
-              sudo apt-get install -y pyosmium
-            fi
-            if command -v pyosmium-up-to-date >/dev/null 2>&1; then
-              echo "Updating cached ${OSM_FILE} via pyosmium-up-to-date..."
-              rm -f "${OSM_FILE}.updated"
-              set +e
-              pyosmium-up-to-date -v -s 4096 -o "${OSM_FILE}.updated" "$OSM_FILE"
-              UP_RC=$?
-              set -e
-              if [[ "$UP_RC" -eq 0 && -s "${OSM_FILE}.updated" ]]; then
-                mv "${OSM_FILE}.updated" "$OSM_FILE"
-                rm -f "${OSM_FILE}.md5" "${OSM_FILE}.remote.md5"
-                ls -lh "$OSM_FILE"
-                exit 0
-              elif [[ "$UP_RC" -eq 3 ]]; then
-                echo "Cached ${OSM_FILE} is already up to date."
-                rm -f "${OSM_FILE}.updated" "${OSM_FILE}.remote.md5"
-                ls -lh "$OSM_FILE"
-                exit 0
-              else
-                echo "pyosmium-up-to-date exited with ${UP_RC}; falling back to full download."
-                rm -f "${OSM_FILE}.updated"
-              fi
-            fi
-          fi
-
-          PART_FILE="${OSM_FILE}.part"
-          for attempt in 1 2 3 4 5; do
-            if curl -fSL -C - --connect-timeout 30 --speed-limit 10240 --speed-time 60 -o "$PART_FILE" "${{ matrix.url }}"; then
-              break
-            fi
-            if (( attempt == 5 )); then
-              echo "Failed to download ${{ matrix.url }} after 5 attempts"
-              exit 1
-            fi
-            echo "Download interrupted (attempt ${attempt}/5), resuming in 10s..."
-            sleep 10
-          done
-
-          if [[ -n "$REMOTE_MD5" ]]; then
-            ACTUAL_MD5=$(md5sum "$PART_FILE" | awk '{print $1}')
-            if [[ "$ACTUAL_MD5" != "$REMOTE_MD5" ]]; then
-              echo "MD5 mismatch: got ${ACTUAL_MD5}, expected ${REMOTE_MD5}"
-              rm -f "$PART_FILE"
-              exit 1
-            fi
-            mv "${OSM_FILE}.remote.md5" "${OSM_FILE}.md5"
-          fi
-          mv "$PART_FILE" "$OSM_FILE"
-          ls -lh "$OSM_FILE"
-
-      - name: Compile SD card image
+      - name: Free disk space on GitHub runner
         if: steps.filter.outputs.run == 'true'
         run: |
-          cli-dist/bin/osm2sync \
-            --input "${{ steps.osm.outputs.osm_file }}" \
-            --output "work/card" \
-            --assets assets \
-            --region "${{ matrix.region }}" \
-            --subregion "${{ matrix.subregion }}" \
-            --version "${{ needs.prepare.outputs.osm_version }}" \
-            --map-date "${{ needs.prepare.outputs.map_date }}" \
-            --work-dir /tmp/osm2sync-tmp \
-            --threads 6
-          if [[ "${{ steps.osm.outputs.use_cache }}" != "true" ]]; then
-            rm -f "${{ steps.osm.outputs.osm_file }}"
-          fi
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          mkdir -p /tmp/osm2sync-tmp
+          df -h . /tmp
 
-      - name: Ensure 7z is installed
+      - name: Checkout repository (for assets/)
         if: steps.filter.outputs.run == 'true'
-        run: |
-          if ! command -v 7z >/dev/null 2>&1; then
-            sudo apt-get update
-            sudo apt-get install -y p7zip-full
-          fi
+        uses: actions/checkout@v7
 
-      - name: Package SD card archive
+      - name: Compile and package ${{ matrix.name }}
         if: steps.filter.outputs.run == 'true'
-        run: |
-          mkdir -p dist
-          ARCHIVE_BASE="open-gen2-maps-${{ matrix.name }}-${{ needs.prepare.outputs.map_month }}"
-          (cd work/card && 7z a -tzip -mx=1 -mmt=on "../../dist/${ARCHIVE_BASE}.zip" .)
-          SIZE_BYTES=$(stat -c%s "dist/${ARCHIVE_BASE}.zip")
-          MAX_BYTES=$((1950 * 1024 * 1024))
-          if (( SIZE_BYTES > MAX_BYTES )); then
-            echo "Archive exceeds 1950 MiB (${SIZE_BYTES} bytes); creating split archive..."
-            rm -f "dist/${ARCHIVE_BASE}.zip"
-            (cd work/card && 7z a -tzip -mx=1 -mmt=on -v1900m "../../dist/${ARCHIVE_BASE}.zip" .)
-          fi
-          ls -lh dist/
+        uses: ./.github/actions/compile-region
+        with:
+          name: ${{ matrix.name }}
+          url: ${{ matrix.url }}
+          region: ${{ matrix.region }}
+          subregion: ${{ matrix.subregion }}
+          cli_tag: ${{ needs.prepare.outputs.cli_tag }}
+          osm_version: ${{ needs.prepare.outputs.osm_version }}
+          map_date: ${{ needs.prepare.outputs.map_date }}
+          map_month: ${{ needs.prepare.outputs.map_month }}
+          threads: "4"
+          github_token: ${{ github.token }}
+          github_repo: ${{ github.repository }}
 
       - name: Upload map artifact
         if: steps.filter.outputs.run == 'true'
@@ -277,7 +214,7 @@ jobs:
 
   publish-release:
     name: Publish Monthly Map Release
-    needs: [prepare, build-maps]
+    needs: [prepare, build-maps, build-maps-small]
     if: ${{ always() && !cancelled() }}
     runs-on: ubuntu-latest
 
