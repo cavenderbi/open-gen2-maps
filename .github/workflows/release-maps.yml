@@ -215,18 +215,26 @@ jobs:
             rm -f "${{ steps.osm.outputs.osm_file }}"
           fi
 
+      - name: Ensure 7z is installed
+        if: steps.filter.outputs.run == 'true'
+        run: |
+          if ! command -v 7z >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y p7zip-full
+          fi
+
       - name: Package SD card archive
         if: steps.filter.outputs.run == 'true'
         run: |
           mkdir -p dist
           ARCHIVE_BASE="open-gen2-maps-${{ matrix.name }}-${{ needs.prepare.outputs.map_month }}"
-          (cd work/card && zip -r -6 "../../dist/${ARCHIVE_BASE}.zip" .)
+          (cd work/card && 7z a -tzip -mx=1 -mmt=on "../../dist/${ARCHIVE_BASE}.zip" .)
           SIZE_BYTES=$(stat -c%s "dist/${ARCHIVE_BASE}.zip")
           MAX_BYTES=$((1950 * 1024 * 1024))
           if (( SIZE_BYTES > MAX_BYTES )); then
-            echo "Archive exceeds 1950 MiB (${SIZE_BYTES} bytes); creating split zip..."
+            echo "Archive exceeds 1950 MiB (${SIZE_BYTES} bytes); creating split archive..."
             rm -f "dist/${ARCHIVE_BASE}.zip"
-            (cd work/card && zip -r -6 -s 1900m "../../dist/${ARCHIVE_BASE}.zip" .)
+            (cd work/card && 7z a -tzip -mx=1 -mmt=on -v1900m "../../dist/${ARCHIVE_BASE}.zip" .)
           fi
           ls -lh dist/
 
@@ -285,7 +293,7 @@ jobs:
             - **Australia & Oceania**: `australia-oceania`
             - **Central America**: `central-america`
 
-            *(If an archive exceeds GitHub's 2 GiB per-file limit, it is split into `.zip` + `.z01`, `.z02`, ... — extract with 7-Zip or `zip -F` / `unzip`.)*
+            *(If an archive exceeds GitHub's 2 GiB per-file limit, it is split into `.zip.001`, `.zip.002`, ... — extract `.zip.001` with 7-Zip.)*
 
             ### Installation to Your SD Card
             1. Format a 64 GB+ SD card as **exFAT** (required for continental cards whose `v0.92` minimap files exceed 4 GiB; **FAT32** works for smaller regions).
