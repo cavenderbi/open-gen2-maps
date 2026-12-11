@@ -19,7 +19,7 @@ inputs:
     required: true
   threads:
     required: false
-    default: "6"
+    default: ""
   github_token:
     required: true
   github_repo:
@@ -128,6 +128,10 @@ runs:
     - name: Compile SD card image
       shell: bash
       run: |
+        THREADS="${{ inputs.threads }}"
+        if [[ -z "$THREADS" ]]; then
+          THREADS="$(nproc)"
+        fi
         cli-dist/bin/osm2sync \
           --input "${{ steps.osm.outputs.osm_file }}" \
           --output "work/card" \
@@ -137,7 +141,7 @@ runs:
           --version "${{ inputs.osm_version }}" \
           --map-date "${{ inputs.map_date }}" \
           --work-dir /tmp/osm2sync-tmp \
-          --threads "${{ inputs.threads }}"
+          --threads "$THREADS"
         if [[ "${{ steps.osm.outputs.use_cache }}" != "true" ]]; then
           rm -f "${{ steps.osm.outputs.osm_file }}"
         fi

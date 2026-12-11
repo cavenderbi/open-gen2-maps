@@ -130,7 +130,6 @@ jobs:
           osm_version: ${{ needs.prepare.outputs.osm_version }}
           map_date: ${{ needs.prepare.outputs.map_date }}
           map_month: ${{ needs.prepare.outputs.map_month }}
-          threads: "6"
           github_token: ${{ github.token }}
           github_repo: ${{ github.repository }}
 
@@ -200,7 +199,6 @@ jobs:
           osm_version: ${{ needs.prepare.outputs.osm_version }}
           map_date: ${{ needs.prepare.outputs.map_date }}
           map_month: ${{ needs.prepare.outputs.map_month }}
-          threads: "4"
           github_token: ${{ github.token }}
           github_repo: ${{ github.repository }}
 
