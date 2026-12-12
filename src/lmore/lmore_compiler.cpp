@@ -1625,6 +1625,11 @@ void sort_cell_nodes(std::vector<int>& node_indices,
 // 5-Level CH Planner (recursive on-demand base edge expansion)
 // ---------------------------------------------------------------------------
 
+struct ViaTurnRules {
+    std::vector<std::pair<int, int>> forbidden;
+    std::vector<std::pair<int, int>> only;
+};
+
 struct ChEdge {
     int id = 0;
     int level = 0;
@@ -1636,6 +1641,8 @@ struct ChEdge {
     std::uint8_t max_road_type = 0;
     std::uint16_t speed_kph = 10;
     int base_edge_idx = -1; // >=0 iff level == 0
+    int first_base_ei = -1;
+    int last_base_ei = -1;
     std::array<int, kMaxShortcutHops> step_edges{};
     std::uint8_t step_count = 0;
     std::uint8_t step_forward_mask = 0;
@@ -1827,7 +1834,9 @@ struct ActiveEdge {
     std::uint8_t max_road_type = 0;
 };
 
-HierarchyPlan plan_hierarchy(const EdgeCache& edge_cache, const std::vector<std::uint8_t>& is_restricted_via) {
+HierarchyPlan plan_hierarchy(const EdgeCache& edge_cache,
+                             const std::vector<std::uint8_t>& is_restricted_via,
+                             const std::unordered_map<int, ViaTurnRules>& via_turn_rules) {
     HierarchyPlan plan;
     int arterial_est = 0;
     for (int ei = 0; ei < edge_cache.seg_count; ++ei) {
@@ -1868,6 +1877,8 @@ HierarchyPlan plan_hierarchy(const EdgeCache& edge_cache, const std::vector<std:
         ce.max_road_type = static_cast<std::uint8_t>(rt);
         ce.speed_kph = static_cast<std::uint16_t>(std::max<int>(10, spd));
         ce.base_edge_idx = ei;
+        ce.first_base_ei = ei;
+        ce.last_base_ei = ei;
         int vec_idx = static_cast<int>(plan.all_edges.size());
         plan.all_edges.push_back(ce);
         base_edge_vec_idx[ei] = vec_idx;
@@ -1911,6 +1922,10 @@ HierarchyPlan plan_hierarchy(const EdgeCache& edge_cache, const std::vector<std:
         sc.step_count = static_cast<std::uint8_t>(step_cnt);
         sc.step_forward_mask = fwd_mask;
         for (int k = 0; k < step_cnt; ++k) sc.step_edges[k] = steps[k];
+        const ChEdge& e_first = plan.all_edges[steps[0]];
+        const ChEdge& e_last = plan.all_edges[steps[step_cnt - 1]];
+        sc.first_base_ei = ((fwd_mask & 1u) != 0) ? e_first.first_base_ei : e_first.last_base_ei;
+        sc.last_base_ei = ((fwd_mask & (1u << (step_cnt - 1))) != 0) ? e_last.last_base_ei : e_last.first_base_ei;
         int vec_idx = static_cast<int>(plan.all_edges.size());
         plan.all_edges.push_back(sc);
         return vec_idx;
@@ -2030,11 +2045,23 @@ HierarchyPlan plan_hierarchy(const EdgeCache& edge_cache, const std::vector<std:
                 }
                 node_nbr_deg[a] = deg;
 
-                int dense = active_to_dense[a];
-                if (!is_restricted_via.empty() && is_restricted_via[dense]) continue;
                 int in_deg = in_head[a + 1] - in_head[a];
                 int out_deg = out_head[a + 1] - out_head[a];
-                if (in_deg == 0 || out_deg == 0) continue;
+                if (in_deg == 0 || out_deg == 0) {
+                    if (next_lvl >= 2) {
+                        bool has_sc = false;
+                        for (int p = in_head[a]; p < in_head[a + 1]; ++p) {
+                            if (active[in_arcs[p] >> 1].level > 0) { has_sc = true; break; }
+                        }
+                        if (!has_sc) {
+                            for (int p = out_head[a]; p < out_head[a + 1]; ++p) {
+                                if (active[out_arcs[p] >> 1].level > 0) { has_sc = true; break; }
+                            }
+                        }
+                        if (has_sc) deg2_cands.push_back(a);
+                    }
+                    continue;
+                }
 
                 int pair_count = 0;
                 for (int ip = in_head[a]; ip < in_head[a + 1]; ++ip) {
@@ -2054,15 +2081,13 @@ HierarchyPlan plan_hierarchy(const EdgeCache& edge_cache, const std::vector<std:
 
                 if (deg == 2 && in_deg <= (next_lvl >= 3 ? 6 : 4) && out_deg <= (next_lvl >= 3 ? 6 : 4)) {
                     deg2_cands.push_back(a);
-                } else if (deg == 3 && pair_count <= (next_lvl >= 3 ? 9 : (in_deg + out_deg))) {
+                } else if (deg == 3 && next_lvl >= 2 && pair_count <= (next_lvl >= 3 ? 9 : (in_deg + out_deg))) {
                     deg3_cands.push_back(a);
-                } else if (deg == 4 && next_lvl >= 2 && pair_count <= (next_lvl >= 3 ? 14 : (in_deg + out_deg))) {
+                } else if (deg == 4 && next_lvl >= 3 && pair_count <= 16) {
                     deg3_cands.push_back(a);
-                } else if (deg == 5 && next_lvl >= 4 && pair_count <= 20) {
+                } else if ((deg == 5 || deg == 6) && next_lvl >= 4 && pair_count <= 36) {
                     deg3_cands.push_back(a);
-                } else if (deg == 6 && next_lvl >= 5 && pair_count <= 30) {
-                    deg3_cands.push_back(a);
-                } else if (deg == 7 && next_lvl >= 5 && pair_count <= 42) {
+                } else if (deg >= 7 && deg <= 32 && next_lvl >= 5) {
                     deg3_cands.push_back(a);
                 }
             }
@@ -2099,6 +2124,28 @@ HierarchyPlan plan_hierarchy(const EdgeCache& edge_cache, const std::vector<std:
                 for (int p = out_head[v]; p < out_head[v + 1]; ++p) locked[arc_to(out_arcs[p])] = 1;
             };
 
+            std::vector<double> w_dist(active_node_count, 0.0);
+            std::vector<int> w_stamp(active_node_count, 0);
+            int w_cur_stamp = 0;
+            struct ArcCand {
+                int node;
+                int ae;
+                bool fwd;
+                double cost;
+            };
+            auto is_turn_allowed = [&](int via_dense, int in_last_ei, int out_first_ei) -> bool {
+                auto it = via_turn_rules.find(via_dense);
+                if (it == via_turn_rules.end()) return true;
+                for (const auto& p : it->second.forbidden) {
+                    if (p.first == in_last_ei && p.second == out_first_ei) return false;
+                }
+                for (const auto& p : it->second.only) {
+                    if (p.first == in_last_ei && p.second != out_first_ei) return false;
+                }
+                return true;
+            };
+
+            bool any_contracted = false;
             for (int tier = target_tier; tier >= 0; --tier) {
                 std::vector<int> tier_pool;
                 for (int a : pool) {
@@ -2113,31 +2160,162 @@ HierarchyPlan plan_hierarchy(const EdgeCache& edge_cache, const std::vector<std:
                 for (int v : tier_pool) {
                     if (locked[v] || has_locked_nbr(v)) continue;
 
-                    std::vector<int> made;
-                    bool ok = true;
-                    for (int ip = in_head[v]; ip < in_head[v + 1]; ++ip) {
-                        int in_arc = in_arcs[ip];
-                        int in_ae = in_arc >> 1;
-                        bool in_fwd = (in_arc & 1) != 0;
-                        int from_a = dense_to_active[in_fwd ? active[in_ae].start_node_idx : active[in_ae].end_node_idx];
+                    int dense_v = active_to_dense[v];
+                    bool v_restricted = !is_restricted_via.empty() && is_restricted_via[dense_v];
+
+                    struct PairCand {
+                        int from_a;
+                        int to_a;
+                        int in_ae;
+                        bool in_fwd;
+                        int out_ae;
+                        bool out_fwd;
+                        double cost;
+                    };
+                    std::vector<PairCand> pair_cands;
+
+                    if (v_restricted) {
+                        for (int ip = in_head[v]; ip < in_head[v + 1]; ++ip) {
+                            int in_arc = in_arcs[ip];
+                            int in_ae = in_arc >> 1;
+                            bool in_fwd = (in_arc & 1) != 0;
+                            int from_a = dense_to_active[in_fwd ? active[in_ae].start_node_idx : active[in_ae].end_node_idx];
+                            const ChEdge& e_in = plan.all_edges[active[in_ae].ch_vec_idx];
+                            int in_last_ei = in_fwd ? e_in.last_base_ei : e_in.first_base_ei;
+                            for (int op = out_head[v]; op < out_head[v + 1]; ++op) {
+                                int out_arc = out_arcs[op];
+                                int out_ae = out_arc >> 1;
+                                bool out_fwd = (out_arc & 1) != 0;
+                                int to_a = dense_to_active[out_fwd ? active[out_ae].end_node_idx : active[out_ae].start_node_idx];
+                                if (from_a == to_a || active[in_ae].id == active[out_ae].id) continue;
+                                const ChEdge& e_out = plan.all_edges[active[out_ae].ch_vec_idx];
+                                int out_first_ei = out_fwd ? e_out.first_base_ei : e_out.last_base_ei;
+                                if (!is_turn_allowed(dense_v, in_last_ei, out_first_ei)) continue;
+                                double c = e_in.fastest_cost + e_out.fastest_cost;
+                                bool found = false;
+                                for (auto& pc : pair_cands) {
+                                    if (pc.from_a == from_a && pc.to_a == to_a) {
+                                        if (c < pc.cost) pc = {from_a, to_a, in_ae, in_fwd, out_ae, out_fwd, c};
+                                        found = true;
+                                        break;
+                                    }
+                                }
+                                if (!found) pair_cands.push_back({from_a, to_a, in_ae, in_fwd, out_ae, out_fwd, c});
+                            }
+                        }
+                    } else {
+                        std::vector<ArcCand> best_in;
+                        for (int ip = in_head[v]; ip < in_head[v + 1]; ++ip) {
+                            int in_arc = in_arcs[ip];
+                            int in_ae = in_arc >> 1;
+                            bool in_fwd = (in_arc & 1) != 0;
+                            int from_a = dense_to_active[in_fwd ? active[in_ae].start_node_idx : active[in_ae].end_node_idx];
+                            double c = plan.all_edges[active[in_ae].ch_vec_idx].fastest_cost;
+                            bool found = false;
+                            for (auto& bc : best_in) {
+                                if (bc.node == from_a) {
+                                    if (c < bc.cost) bc = {from_a, in_ae, in_fwd, c};
+                                    found = true;
+                                    break;
+                                }
+                            }
+                            if (!found) best_in.push_back({from_a, in_ae, in_fwd, c});
+                        }
+
+                        std::vector<ArcCand> best_out;
                         for (int op = out_head[v]; op < out_head[v + 1]; ++op) {
                             int out_arc = out_arcs[op];
                             int out_ae = out_arc >> 1;
                             bool out_fwd = (out_arc & 1) != 0;
                             int to_a = dense_to_active[out_fwd ? active[out_ae].end_node_idx : active[out_ae].start_node_idx];
-                            if (from_a == to_a || active[in_ae].id == active[out_ae].id) continue;
-                            if (node_out_sc[from_a] >= 60 || node_in_sc[to_a] >= 60 ||
-                                dense_sc_count[active_to_dense[from_a]] >= 80 ||
-                                dense_sc_count[active_to_dense[to_a]] >= 80) {
+                            double c = plan.all_edges[active[out_ae].ch_vec_idx].fastest_cost;
+                            bool found = false;
+                            for (auto& bc : best_out) {
+                                if (bc.node == to_a) {
+                                    if (c < bc.cost) bc = {to_a, out_ae, out_fwd, c};
+                                    found = true;
+                                    break;
+                                }
+                            }
+                            if (!found) best_out.push_back({to_a, out_ae, out_fwd, c});
+                        }
+
+                        for (const auto& ic : best_in) {
+                            for (const auto& oc : best_out) {
+                                if (ic.node == oc.node || active[ic.ae].id == active[oc.ae].id) continue;
+                                pair_cands.push_back({ic.node, oc.node, ic.ae, ic.fwd, oc.ae, oc.fwd, ic.cost + oc.cost});
+                            }
+                        }
+                    }
+
+                    std::sort(pair_cands.begin(), pair_cands.end(), [](const PairCand& a, const PairCand& b) {
+                        return a.from_a < b.from_a;
+                    });
+
+                    std::vector<int> made;
+                    bool ok = true;
+                    for (std::size_t pi = 0; pi < pair_cands.size(); ) {
+                        int from_a = pair_cands[pi].from_a;
+                        std::size_t pj = pi;
+                        double max_req = 0.0;
+                        while (pj < pair_cands.size() && pair_cands[pj].from_a == from_a) {
+                            max_req = std::max(max_req, pair_cands[pj].cost);
+                            ++pj;
+                        }
+
+                        bool from_restricted = !is_restricted_via.empty() && is_restricted_via[active_to_dense[from_a]];
+                        if (!from_restricted) {
+                            // Bounded witness search from from_a avoiding v (and restricted via nodes).
+                            ++w_cur_stamp;
+                            w_stamp[from_a] = w_cur_stamp;
+                            w_dist[from_a] = 0.0;
+                            using QItem = std::pair<double, int>;
+                            std::priority_queue<QItem, std::vector<QItem>, std::greater<QItem>> pq;
+                            pq.push({0.0, from_a});
+                            int settled = 0;
+                            while (!pq.empty() && settled < 32) {
+                                auto [d, u] = pq.top();
+                                pq.pop();
+                                if (d > w_dist[u] + 1e-9) continue;
+                                if (d > max_req + 1e-6) break;
+                                ++settled;
+                                if (u != from_a && !is_restricted_via.empty() && is_restricted_via[active_to_dense[u]]) {
+                                    continue;
+                                }
+                                for (int op = out_head[u]; op < out_head[u + 1]; ++op) {
+                                    int oa = out_arcs[op];
+                                    int w = arc_to(oa);
+                                    if (w == v) continue;
+                                    double nd = d + plan.all_edges[active[oa >> 1].ch_vec_idx].fastest_cost;
+                                    if (nd > max_req + 1e-6) continue;
+                                    if (w_stamp[w] != w_cur_stamp || nd < w_dist[w] - 1e-9) {
+                                        w_stamp[w] = w_cur_stamp;
+                                        w_dist[w] = nd;
+                                        pq.push({nd, w});
+                                    }
+                                }
+                            }
+                        }
+
+                        for (std::size_t pk = pi; pk < pj; ++pk) {
+                            const auto& pc = pair_cands[pk];
+                            bool to_restricted = !is_restricted_via.empty() && is_restricted_via[active_to_dense[pc.to_a]];
+                            if (!from_restricted && !to_restricted &&
+                                w_stamp[pc.to_a] == w_cur_stamp && w_dist[pc.to_a] <= pc.cost + 1e-6) {
+                                continue;
+                            }
+                            if (made.size() >= 40 || node_out_sc[pc.from_a] >= 150 || node_in_sc[pc.to_a] >= 150 ||
+                                dense_sc_count[active_to_dense[pc.from_a]] >= 200 ||
+                                dense_sc_count[active_to_dense[pc.to_a]] >= 200) {
                                 ok = false;
                                 break;
                             }
-                            int steps[2] = {active[in_ae].ch_vec_idx, active[out_ae].ch_vec_idx};
-                            std::uint8_t fwd_mask = static_cast<std::uint8_t>((in_fwd ? 1u : 0u) | (out_fwd ? 2u : 0u));
+                            int steps[2] = {active[pc.in_ae].ch_vec_idx, active[pc.out_ae].ch_vec_idx};
+                            std::uint8_t fwd_mask = static_cast<std::uint8_t>((pc.in_fwd ? 1u : 0u) | (pc.out_fwd ? 2u : 0u));
                             int sc_idx = create_shortcut(
                                 next_edge_id + static_cast<int>(made.size()),
                                 next_lvl, steps, 2, fwd_mask,
-                                active_to_dense[from_a], active_to_dense[to_a]);
+                                active_to_dense[pc.from_a], active_to_dense[pc.to_a]);
                             if (sc_idx < 0) {
                                 ok = false;
                                 break;
@@ -2145,8 +2323,9 @@ HierarchyPlan plan_hierarchy(const EdgeCache& edge_cache, const std::vector<std:
                             made.push_back(sc_idx);
                         }
                         if (!ok) break;
+                        pi = pj;
                     }
-                    if (ok && !made.empty()) {
+                    if (ok) {
                         for (int sc_idx : made) {
                             const ChEdge& sc = plan.all_edges[sc_idx];
                             ++node_out_sc[dense_to_active[sc.start_node_idx]];
@@ -2160,11 +2339,12 @@ HierarchyPlan plan_hierarchy(const EdgeCache& edge_cache, const std::vector<std:
                         contracted_level[active_to_dense[v]] = next_lvl;
                         locked[v] = 1;
                         lock_nbrs(v);
+                        any_contracted = true;
                     }
                 }
             }
 
-            if (pass_shortcuts.empty()) {
+            if (!any_contracted) {
                 for (int a = 0; a < active_node_count; ++a) dense_to_active[active_to_dense[a]] = -1;
                 break;
             }
@@ -2336,6 +2516,8 @@ HierarchyPlan plan_hierarchy(const EdgeCache& edge_cache, const std::vector<std:
             ce.max_road_type = static_cast<std::uint8_t>(rt);
             ce.speed_kph = static_cast<std::uint16_t>(std::max<int>(10, spd));
             ce.base_edge_idx = ei;
+        ce.first_base_ei = ei;
+        ce.last_base_ei = ei;
             vec_idx = static_cast<int>(plan.all_edges.size());
             plan.all_edges.push_back(ce);
             base_edge_vec_idx[ei] = vec_idx;
@@ -3509,12 +3691,38 @@ LmoreCompiler::Result LmoreCompiler::build_to_directory(
         int vi = node_table.find(via_osm);
         if (vi >= 0) is_restricted_via[vi] = 1;
     }
+    std::unordered_map<int, ViaTurnRules> via_turn_rules;
+    {
+        auto find_leg_idx = [&](const std::vector<int>& cands, int via_idx, bool is_to) -> int {
+            for (int ei : cands) {
+                if (is_to) {
+                    if (edge_cache.start_node_idx[ei] == via_idx || edge_cache.end_node_idx[ei] == via_idx) return ei;
+                } else {
+                    if (edge_cache.end_node_idx[ei] == via_idx || edge_cache.start_node_idx[ei] == via_idx) return ei;
+                }
+            }
+            return -1;
+        };
+        for (const auto& r : osm_data.turn_restrictions) {
+            if (r.via_node_id < 0) continue;
+            int vi = node_table.find(r.via_node_id);
+            if (vi < 0) continue;
+            auto fit = way_to_edges.find(r.from_way_id);
+            auto tit = way_to_edges.find(r.to_way_id);
+            if (fit == way_to_edges.end() || tit == way_to_edges.end()) continue;
+            int from_ei = find_leg_idx(fit->second, vi, false);
+            int to_ei = find_leg_idx(tit->second, vi, true);
+            if (from_ei < 0 || to_ei < 0) continue;
+            if (r.is_only) via_turn_rules[vi].only.push_back({from_ei, to_ei});
+            else via_turn_rules[vi].forbidden.push_back({from_ei, to_ei});
+        }
+    }
     node_table.drop_lookup_index();
     edge_cache.build_adjacency_csr();
 
     // 5-level CH contraction
     HierarchyPlan ch_plan = cfg.enable_shortcuts
-        ? plan_hierarchy(edge_cache, is_restricted_via)
+        ? plan_hierarchy(edge_cache, is_restricted_via, via_turn_rules)
         : HierarchyPlan{};
     if (!cfg.enable_shortcuts) {
         ch_plan.node_family.assign(node_table.count(), 0);
