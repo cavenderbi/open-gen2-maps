@@ -146,6 +146,7 @@ runs:
         if [[ "${{ steps.osm.outputs.use_cache }}" != "true" ]]; then
           rm -f "${{ steps.osm.outputs.osm_file }}"
         fi
+        rm -rf /tmp/osm2sync-tmp
 
     - name: Ensure 7z is installed
       shell: bash
@@ -160,12 +161,19 @@ runs:
       run: |
         mkdir -p dist
         ARCHIVE_BASE="open-gen2-maps-${{ inputs.name }}-${{ inputs.map_month }}"
-        (cd work/card && 7z a -tzip -mx=1 -mmt=on "../../dist/${ARCHIVE_BASE}.zip" .)
-        SIZE_BYTES=$(stat -c%s "dist/${ARCHIVE_BASE}.zip")
-        MAX_BYTES=$((1950 * 1024 * 1024))
-        if (( SIZE_BYTES > MAX_BYTES )); then
-          echo "Archive exceeds 1950 MiB (${SIZE_BYTES} bytes); creating split archive..."
-          rm -f "dist/${ARCHIVE_BASE}.zip"
+        CARD_MIB=$(du -sm work/card | awk '{print $1}')
+        if (( CARD_MIB > 3000 )); then
+          echo "Card is ${CARD_MIB} MiB; creating split archive directly..."
           (cd work/card && 7z a -tzip -mx=1 -mmt=on -v1900m "../../dist/${ARCHIVE_BASE}.zip" .)
+        else
+          (cd work/card && 7z a -tzip -mx=1 -mmt=on "../../dist/${ARCHIVE_BASE}.zip" .)
+          SIZE_BYTES=$(stat -c%s "dist/${ARCHIVE_BASE}.zip")
+          MAX_BYTES=$((1950 * 1024 * 1024))
+          if (( SIZE_BYTES > MAX_BYTES )); then
+            echo "Archive exceeds 1950 MiB (${SIZE_BYTES} bytes); creating split archive..."
+            rm -f "dist/${ARCHIVE_BASE}.zip"
+            (cd work/card && 7z a -tzip -mx=1 -mmt=on -v1900m "../../dist/${ARCHIVE_BASE}.zip" .)
+          fi
         fi
+        rm -rf work/card
         ls -lh dist/
