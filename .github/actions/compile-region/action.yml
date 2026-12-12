@@ -17,6 +17,8 @@ inputs:
     required: true
   map_month:
     required: true
+  release_tag:
+    required: true
   threads:
     required: false
     default: ""
@@ -177,3 +179,31 @@ runs:
         fi
         rm -rf work/card
         ls -lh dist/
+
+    - name: Upload to GitHub Release
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github_token }}
+        GH_REPO: ${{ inputs.github_repo }}
+      run: |
+        TAG="${{ inputs.release_tag }}"
+        shopt -s nullglob
+        FILES=(dist/*)
+        if (( ${#FILES[@]} == 0 )); then
+          echo "No archive files found in dist/."
+          exit 1
+        fi
+        for f in "${FILES[@]}"; do
+          echo "Uploading $(basename "$f") to release ${TAG}..."
+          for attempt in 1 2 3; do
+            if gh release upload "$TAG" "$f" --clobber; then
+              break
+            fi
+            if (( attempt == 3 )); then
+              echo "Failed to upload $f after 3 attempts"
+              exit 1
+            fi
+            sleep 5
+          done
+        done
+        rm -rf dist

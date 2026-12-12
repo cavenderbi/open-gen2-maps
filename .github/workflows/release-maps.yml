@@ -67,6 +67,48 @@ jobs:
           echo "Using CLI release: ${CLI_TAG}"
           echo "cli_tag=${CLI_TAG}" >> "$GITHUB_OUTPUT"
 
+      - name: Ensure monthly GitHub Release exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          TAG="${{ steps.dates.outputs.release_tag }}"
+          TITLE="open-gen2-maps — ${{ steps.dates.outputs.map_month }}"
+          printf '%s\n' \
+            "## Monthly Map Release (${{ steps.dates.outputs.map_month }})" \
+            "" \
+            "Pre-compiled Ford SYNC 2 / MyFord Touch navigation SD card archives built from OpenStreetMap data (\`${{ steps.dates.outputs.map_date }}\`) using CLI \`${{ steps.cli.outputs.cli_tag }}\`." \
+            "" \
+            "### Regions Included" \
+            "- **North America**: \`north-america\`" \
+            "- **Europe**: \`europe\`" \
+            "- **Asia**: \`asia\`" \
+            "- **South America**: \`south-america\`" \
+            "- **Africa**: \`africa\`" \
+            "- **Australia & Oceania**: \`australia-oceania\`" \
+            "- **Central America**: \`central-america\`" \
+            "" \
+            "*(If an archive exceeds GitHub's 2 GiB per-file limit, it is split into \`.zip.001\`, \`.zip.002\`, ... — extract \`.zip.001\` with 7-Zip.)*" \
+            "" \
+            "### Installation to Your SD Card" \
+            "1. Format a 64 GB+ SD card as **exFAT** (required for continental cards whose \`v0.92\` minimap files exceed 4 GiB; **FAT32** works for smaller regions)." \
+            "2. Unzip the archive directly into the **root** of the SD card so \`Data/\` and \`Version.txt\` sit at the top level." \
+            "3. **Important — Supply your own \`SdCard.key\`:**" \
+            "   The archive does **not** include \`SdCard.key\`. Your head unit will reject the card unless a valid \`SdCard.key\` matching your physical SD card's internal CID Product Serial Number (PSN) is placed at the card root. \`open-gen2-maps\` does not distribute keys or generate \`SdCard.key\` files; keep the \`SdCard.key\` already bound to your existing physical SD card or use an external tool separately." \
+            "4. *(Optional)* If you want proprietary donor features (\`Nuance/\` voice recognition, \`Gracenote/\` album art, \`Data/Landmark/\` 3D landmarks), use \`open-gen2-maps merge\` with your donor card instead of unzipping directly." \
+            "" \
+            "### Map Data Attribution & Disclaimers" \
+            "- **OpenStreetMap Attribution**: Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), available under the Open Database License ([ODbL](https://opendatacommons.org/licenses/odbl/))." \
+            "- **Safety & Warranty Disclaimer**: These pre-compiled map archives and the software used to build them are provided **\"AS IS\"**, without warranty of any kind. Always obey posted road signs, signals, and local traffic laws; use strictly at your own risk." \
+            "- **Non-Affiliation**: Independent open-source project; not affiliated with, endorsed by, or sponsored by Ford Motor Company or Telenav." \
+            > release-notes.md
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "$TITLE" --notes-file release-notes.md
+          else
+            gh release create "$TAG" --title "$TITLE" --notes-file release-notes.md
+          fi
+
   build-maps:
     name: Compile ${{ matrix.name }}
     needs: prepare
@@ -130,16 +172,9 @@ jobs:
           osm_version: ${{ needs.prepare.outputs.osm_version }}
           map_date: ${{ needs.prepare.outputs.map_date }}
           map_month: ${{ needs.prepare.outputs.map_month }}
+          release_tag: ${{ needs.prepare.outputs.release_tag }}
           github_token: ${{ github.token }}
           github_repo: ${{ github.repository }}
-
-      - name: Upload map artifact
-        if: steps.filter.outputs.run == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: map-${{ matrix.name }}
-          path: dist/*
-          retention-days: 3
 
   build-maps-small:
     name: Compile ${{ matrix.name }} (GitHub runner)
@@ -199,103 +234,7 @@ jobs:
           osm_version: ${{ needs.prepare.outputs.osm_version }}
           map_date: ${{ needs.prepare.outputs.map_date }}
           map_month: ${{ needs.prepare.outputs.map_month }}
+          release_tag: ${{ needs.prepare.outputs.release_tag }}
           github_token: ${{ github.token }}
           github_repo: ${{ github.repository }}
 
-      - name: Upload map artifact
-        if: steps.filter.outputs.run == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: map-${{ matrix.name }}
-          path: dist/*
-          retention-days: 3
-
-  publish-release:
-    name: Publish Monthly Map Release
-    needs: [prepare, build-maps, build-maps-small]
-    if: ${{ always() && !cancelled() }}
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Free disk space on GitHub runner
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          df -h .
-
-      - name: Download compiled map artifacts
-        uses: actions/download-artifact@v4
-        with:
-          pattern: map-*
-          merge-multiple: true
-          path: release-assets
-
-      - name: Verify artifacts and generate SHA-256 checksums
-        run: |
-          mkdir -p release-assets
-          cd release-assets
-          shopt -s nullglob
-          FILES=(*)
-          if (( ${#FILES[@]} == 0 )); then
-            echo "No map artifacts were produced."
-            exit 1
-          fi
-          sha256sum "${FILES[@]}" > SHA256SUMS.txt
-          ls -lh
-
-      - name: Publish GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          TAG="${{ needs.prepare.outputs.release_tag }}"
-          TITLE="open-gen2-maps — ${{ needs.prepare.outputs.map_month }}"
-          printf '%s\n' \
-            "## Monthly Map Release (${{ needs.prepare.outputs.map_month }})" \
-            "" \
-            "Pre-compiled Ford SYNC 2 / MyFord Touch navigation SD card archives built from OpenStreetMap data (\`${{ needs.prepare.outputs.map_date }}\`) using CLI \`${{ needs.prepare.outputs.cli_tag }}\`." \
-            "" \
-            "### Regions Included" \
-            "- **North America**: \`north-america\`" \
-            "- **Europe**: \`europe\`" \
-            "- **Asia**: \`asia\`" \
-            "- **South America**: \`south-america\`" \
-            "- **Africa**: \`africa\`" \
-            "- **Australia & Oceania**: \`australia-oceania\`" \
-            "- **Central America**: \`central-america\`" \
-            "" \
-            "*(If an archive exceeds GitHub's 2 GiB per-file limit, it is split into \`.zip.001\`, \`.zip.002\`, ... — extract \`.zip.001\` with 7-Zip.)*" \
-            "" \
-            "### Installation to Your SD Card" \
-            "1. Format a 64 GB+ SD card as **exFAT** (required for continental cards whose \`v0.92\` minimap files exceed 4 GiB; **FAT32** works for smaller regions)." \
-            "2. Unzip the archive directly into the **root** of the SD card so \`Data/\` and \`Version.txt\` sit at the top level." \
-            "3. **Important — Supply your own \`SdCard.key\`:**" \
-            "   The archive does **not** include \`SdCard.key\`. Your head unit will reject the card unless a valid \`SdCard.key\` matching your physical SD card's internal CID Product Serial Number (PSN) is placed at the card root. \`open-gen2-maps\` does not distribute keys or generate \`SdCard.key\` files; keep the \`SdCard.key\` already bound to your existing physical SD card or use an external tool separately." \
-            "4. *(Optional)* If you want proprietary donor features (\`Nuance/\` voice recognition, \`Gracenote/\` album art, \`Data/Landmark/\` 3D landmarks), use \`open-gen2-maps merge\` with your donor card instead of unzipping directly." \
-            "" \
-            "Verify archive integrity with \`sha256sum -c SHA256SUMS.txt\`." \
-            "" \
-            "### Map Data Attribution & Disclaimers" \
-            "- **OpenStreetMap Attribution**: Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), available under the Open Database License ([ODbL](https://opendatacommons.org/licenses/odbl/))." \
-            "- **Safety & Warranty Disclaimer**: These pre-compiled map archives and the software used to build them are provided **\"AS IS\"**, without warranty of any kind. Always obey posted road signs, signals, and local traffic laws; use strictly at your own risk." \
-            "- **Non-Affiliation**: Independent open-source project; not affiliated with, endorsed by, or sponsored by Ford Motor Company or Telenav." \
-            > release-notes.md
-
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --title "$TITLE" --notes-file release-notes.md
-          else
-            gh release create "$TAG" --title "$TITLE" --notes-file release-notes.md
-          fi
-
-          for f in release-assets/*; do
-            echo "Uploading $(basename "$f")..."
-            for attempt in 1 2 3; do
-              if gh release upload "$TAG" "$f" --clobber; then
-                break
-              fi
-              if (( attempt == 3 )); then
-                echo "Failed to upload $f after 3 attempts"
-                exit 1
-              fi
-              sleep 5
-            done
-          done
