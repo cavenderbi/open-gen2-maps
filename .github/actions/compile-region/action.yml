@@ -78,24 +78,25 @@ runs:
           fi
           if command -v pyosmium-up-to-date >/dev/null 2>&1; then
             echo "Updating cached ${OSM_FILE} via pyosmium-up-to-date..."
-            rm -f "${OSM_FILE}.updated"
+            UPDATED_FILE="${OSM_FILE%.osm.pbf}.updated.osm.pbf"
+            rm -f "$UPDATED_FILE"
             set +e
-            pyosmium-up-to-date -v -s 4096 -o "${OSM_FILE}.updated" "$OSM_FILE"
+            pyosmium-up-to-date -v -s 4096 -o "$UPDATED_FILE" "$OSM_FILE"
             UP_RC=$?
             set -e
-            if [[ "$UP_RC" -eq 0 && -s "${OSM_FILE}.updated" ]]; then
-              mv "${OSM_FILE}.updated" "$OSM_FILE"
+            if [[ "$UP_RC" -eq 0 && -s "$UPDATED_FILE" ]]; then
+              mv "$UPDATED_FILE" "$OSM_FILE"
               rm -f "${OSM_FILE}.md5" "${OSM_FILE}.remote.md5"
               ls -lh "$OSM_FILE"
               exit 0
             elif [[ "$UP_RC" -eq 3 ]]; then
               echo "Cached ${OSM_FILE} is already up to date."
-              rm -f "${OSM_FILE}.updated" "${OSM_FILE}.remote.md5"
+              rm -f "$UPDATED_FILE" "${OSM_FILE}.remote.md5"
               ls -lh "$OSM_FILE"
               exit 0
             else
               echo "pyosmium-up-to-date exited with ${UP_RC}; falling back to full download."
-              rm -f "${OSM_FILE}.updated"
+              rm -f "$UPDATED_FILE"
             fi
           fi
         fi
