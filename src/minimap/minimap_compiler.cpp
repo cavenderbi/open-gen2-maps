@@ -149,21 +149,26 @@ bool is_visible_at_level(
         if (level <= 4) return true;
         if (level <= 6) return rank >= 2 || geom_len >= 120.0;
         if (level <= 8) return rank >= 2;
-        return rank >= 3;
+        if (level <= 9) return rank >= 3;
+        if (level <= 11) return rank >= 4;
+        return rank >= 5;
     }
     if (kind_char == 'L') {
         return level <= 10;
     }
     if (kind_char == 'A') {
         if (f.layer_type == 177) {
-            return level <= 2 && geom_area >= 2500.0;
+            return level <= 2 && geom_area >= 10000.0;
         }
         if (f.layer_type == 93) {
             if (level <= 2) return true;
-            if (level <= 4) return geom_area >= 500.0;
-            return geom_area >= 5000.0;
+            if (level <= 4) return geom_area >= 1000.0;
+            if (level <= 8) return geom_area >= 10000.0;
+            return geom_area >= 5000000.0;
         }
-        return level <= 8 ? geom_area >= 10000.0 : geom_area >= 200000.0;
+        if (level <= 2) return geom_area >= 25000.0;
+        if (level <= 8) return geom_area >= 50000.0;
+        return geom_area >= 20000000.0;
     }
     if (kind_char == 'P') {
         return f.layer_type != 70 || level <= 8;
@@ -177,8 +182,8 @@ double simplification_tolerance_e5(int level) {
     if (level >= 8) return 75.0;
     if (level >= 6) return 25.0;
     if (level == 5) return 15.0;
-    if (level == 4) return 5.0;
-    return 1.5;
+    if (level == 4) return 7.0;
+    return 3.0;
 }
 
 int tolerance_bucket(int level) {
@@ -733,8 +738,18 @@ void build_mmd_from_scratch(
     }
 
     const std::uint32_t total_nodes = static_cast<std::uint32_t>(bfs_nodes.size());
-    constexpr bool use_v2 = true;
-    constexpr std::size_t node_stride = 34u;
+    std::uint64_t est_payload_bytes = 0;
+    for (std::uint32_t nid : bfs_nodes) {
+        const QuadNode& node = pool[nid];
+        if (!node.children.empty() || node.item_indices.empty()) continue;
+        est_payload_bytes += 2u + static_cast<std::uint64_t>(node.item_indices.size()) * 20u;
+        for (std::uint32_t idx : node.item_indices) {
+            est_payload_bytes += entries[idx].scratch_length;
+        }
+    }
+    const bool use_v2 = (est_payload_bytes > kMaxU32Offset) ||
+        (static_cast<std::uint64_t>(kHeaderSize) + static_cast<std::uint64_t>(total_nodes) * 30u + est_payload_bytes > kFat32MaxBytes);
+    const std::size_t node_stride = use_v2 ? 34u : 30u;
     const std::uint64_t payload_origin =
         static_cast<std::uint64_t>(kHeaderSize) + static_cast<std::uint64_t>(total_nodes) * node_stride;
 
