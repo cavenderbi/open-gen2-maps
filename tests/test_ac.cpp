@@ -221,7 +221,7 @@ TEST(PackagerTest, WritesCardMetadataAndTrafficData) {
     fs::create_directories(lmore_dir);
 
     osm2sync::RegionProfile profile = osm2sync::RegionProfile::from_strings("NA", "NA_UC");
-    osm2sync::Packager::write_version_txt(tmp.string(), "NA", "NA_UC", "OSM1", "20261209");
+    osm2sync::Packager::write_version_txt(tmp.string(), "NA", "NA_UC", "OSM1");
     osm2sync::Packager::write_part_no_and_opt_out(tmp.string(), "OSM-001", "US-NORTH");
     osm2sync::Packager::write_adas_absent(lmore_dir.string());
     osm2sync::Packager::write_layer_info_txt(
@@ -234,7 +234,7 @@ TEST(PackagerTest, WritesCardMetadataAndTrafficData) {
 
     auto ver = read_all(tmp / "Version.txt");
     std::string ver_s(ver.begin(), ver.end());
-    EXPECT_EQ(ver_s, "Region=NA\r\nSubRegion=NA_UC\r\nVersion=OSM1\r\nMap=20261209");
+    EXPECT_EQ(ver_s, "Region=NA\r\nSubRegion=NA_UC\r\nVersion=OSM1\r\nMap=20120822");
 
     EXPECT_TRUE(fs::exists(tmp / "DONTINDX.MSA"));
     EXPECT_EQ(fs::file_size(tmp / "DONTINDX.MSA"), 0u);

@@ -212,10 +212,10 @@ void Packager::write_version_txt(
     const std::string& card_root,
     const std::string& region,
     const std::string& sub_region,
-    const std::string& version,
-    const std::string& map_date) {
+    const std::string& version) {
+    // All OEM cards (A12, F11, K8) hardcode Map=20120822 to satisfy SYNC 2's MapDataVersionOK check.
     std::string text = "Region=" + region + "\r\nSubRegion=" + sub_region +
-                       "\r\nVersion=" + version + "\r\nMap=" + map_date;
+                       "\r\nVersion=" + version + "\r\nMap=20120822";
     write_text_to_file(fs::path(card_root) / "Version.txt", text);
 }
 

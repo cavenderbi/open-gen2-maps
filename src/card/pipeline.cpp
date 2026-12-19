@@ -76,7 +76,7 @@ CompileSummary CardPipeline::compile(const CompileConfig& cfg) {
     fs::create_directories(tmdb_dir);
     fs::create_directories(ac_dir);
 
-    Packager::write_version_txt(card_root.string(), cfg.region, cfg.sub_region, cfg.version, cfg.map_date);
+    Packager::write_version_txt(card_root.string(), cfg.region, cfg.sub_region, cfg.version);
     Packager::write_part_no_and_opt_out(card_root.string(), cfg.part_number, cfg.part_region_label);
 
     // 3. Minimap pyramid

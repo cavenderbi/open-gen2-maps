@@ -12,8 +12,7 @@ namespace osm2sync {
 class Packager {
 public:
     static void write_version_txt(const std::string& card_root, const std::string& region,
-                                  const std::string& sub_region, const std::string& version,
-                                  const std::string& map_date);
+                                  const std::string& sub_region, const std::string& version);
     static void write_part_no_and_opt_out(const std::string& card_root, const std::string& part_number,
                                           const std::string& part_region_label);
     static void write_adas_absent(const std::string& lmore_dir);
