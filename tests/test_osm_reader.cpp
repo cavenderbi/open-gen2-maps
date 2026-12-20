@@ -40,6 +40,42 @@ TEST(OsmReaderTest, AdminSpatialIndexPolygonAndFallback) {
     EXPECT_EQ(idx.lookup_city(50000, 50000), ""); // too far
 }
 
+TEST(OsmReaderTest, AdminSpatialIndexBoundsRoundTrip) {
+    AdminSpatialIndex idx;
+    idx.add_boundary(
+        2, "United States", "USA",
+        {{{-100000, -100000}, {-100000, 100000}, {100000, 100000}, {100000, -100000}, {-100000, -100000}}},
+        {});
+    idx.add_boundary(
+        4, "NC", "USA",
+        {{{0, 0}, {0, 50000}, {50000, 50000}, {50000, 0}, {0, 0}}},
+        {});
+    idx.add_boundary(
+        8, "Belmont", "",
+        {{{1000, 1000}, {1000, 10000}, {10000, 10000}, {10000, 1000}, {1000, 1000}}},
+        {{{4000, 4000}, {4000, 6000}, {6000, 6000}, {6000, 4000}, {4000, 4000}}});
+
+    std::string bpath = "/tmp/osm2sync_test_bounds.bounds";
+    ASSERT_TRUE(idx.save_bounds_file(bpath));
+
+    AdminSpatialIndex loaded;
+    ASSERT_TRUE(loaded.load_bounds_file(bpath));
+    EXPECT_EQ(loaded.boundary_count(), 3u);
+    loaded.build_index();
+
+    auto info = loaded.lookup(2000, 2000);
+    EXPECT_EQ(info.country, "USA");
+    EXPECT_EQ(info.state, "NC");
+    EXPECT_EQ(info.city, "Belmont");
+
+    auto hole_info = loaded.lookup(5000, 5000);
+    EXPECT_EQ(hole_info.country, "USA");
+    EXPECT_EQ(hole_info.state, "NC");
+    EXPECT_EQ(hole_info.city, "");
+
+    std::filesystem::remove(bpath);
+}
+
 TEST(OsmReaderTest, ReadNcPbfIfPresent) {
     const std::string pbf_path = "/tmp/nc.osm.pbf";
     if (!std::filesystem::exists(pbf_path)) {

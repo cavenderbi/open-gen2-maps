@@ -1,3 +1,4 @@
+#include "osm2sync/osm_reader.hpp"
 #include "osm2sync/packager.hpp"
 #include "osm2sync/types.hpp"
 
@@ -23,6 +24,8 @@ void print_usage(const char* prog) {
               << "  --default-county <name>    Fallback county name (default: none)\n"
               << "  --default-city <name>      Fallback city name (default: none)\n"
               << "  --clip <geojson>           Optional GeoJSON polygon clip file\n"
+              << "  --bounds <file>            Pre-closed admin boundaries (.bounds or .osm.pbf)\n"
+              << "  --build-bounds <pbf> <out> Extract closed boundaries from .osm.pbf to .bounds\n"
               << "  --version <ver>            Card version string (default: OSM1)\n"
               << "  --map-date <YYYYMMDD>      Map date string (default: 20261209)\n"
               << "  --part-number <pn>         Part number string\n"
@@ -73,6 +76,16 @@ int main(int argc, char** argv) {
             cfg.default_city = need_val(arg);
         } else if (arg == "--clip") {
             cfg.clip_geojson = need_val(arg);
+        } else if (arg == "--bounds") {
+            cfg.bounds_file = need_val(arg);
+        } else if (arg == "--build-bounds") {
+            std::string in_pbf = need_val(arg);
+            std::string out_bounds = need_val(arg);
+            if (!osm2sync::OsmReader::build_bounds(in_pbf, out_bounds)) {
+                std::cerr << "Failed to build bounds from: " << in_pbf << "\n";
+                return 1;
+            }
+            return 0;
         } else if (arg == "--version") {
             cfg.version = need_val(arg);
         } else if (arg == "--map-date") {

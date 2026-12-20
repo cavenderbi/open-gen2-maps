@@ -855,6 +855,226 @@ void AdminSpatialIndex::add_place_point(const std::string& name, std::int32_t la
     impl_->places.push_back(Impl::PlaceEntry{collapse_spaces(name), lat_e5, lon_e5, rank});
 }
 
+std::size_t AdminSpatialIndex::boundary_count() const {
+    return impl_->boundaries.size();
+}
+
+bool AdminSpatialIndex::save_bounds_file(const std::string& path) const {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out.is_open()) return false;
+
+    const char magic[4] = {'O', 'S', 'M', 'B'};
+    std::uint32_t version = 1;
+    std::uint32_t count = static_cast<std::uint32_t>(impl_->boundaries.size());
+    out.write(magic, 4);
+    out.write(reinterpret_cast<const char*>(&version), sizeof(version));
+    out.write(reinterpret_cast<const char*>(&count), sizeof(count));
+
+    auto write_str = [&](const std::string& s) {
+        std::uint16_t len = static_cast<std::uint16_t>(std::min<std::size_t>(s.size(), 65535));
+        out.write(reinterpret_cast<const char*>(&len), sizeof(len));
+        if (len > 0) out.write(s.data(), len);
+    };
+    auto write_rings = [&](const std::vector<Impl::SlabRing>& rings) {
+        std::uint32_t rcnt = static_cast<std::uint32_t>(rings.size());
+        out.write(reinterpret_cast<const char*>(&rcnt), sizeof(rcnt));
+        for (const auto& r : rings) {
+            std::uint32_t pcnt = static_cast<std::uint32_t>(r.pts.size());
+            out.write(reinterpret_cast<const char*>(&pcnt), sizeof(pcnt));
+            for (const auto& pt : r.pts) {
+                out.write(reinterpret_cast<const char*>(&pt.lat_e5), sizeof(pt.lat_e5));
+                out.write(reinterpret_cast<const char*>(&pt.lon_e5), sizeof(pt.lon_e5));
+            }
+        }
+    };
+
+    for (const auto& b : impl_->boundaries) {
+        std::int32_t lvl = static_cast<std::int32_t>(b.admin_level);
+        out.write(reinterpret_cast<const char*>(&lvl), sizeof(lvl));
+        write_str(b.name);
+        write_str(b.iso);
+        write_rings(b.outer_rings);
+        write_rings(b.inner_rings);
+    }
+    return out.good();
+}
+
+bool AdminSpatialIndex::load_bounds_file(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in.is_open()) return false;
+
+    char magic[4] = {};
+    in.read(magic, 4);
+    if (in.gcount() == 4 && magic[0] == 'O' && magic[1] == 'S' && magic[2] == 'M' && magic[3] == 'B') {
+        std::uint32_t version = 0, count = 0;
+        in.read(reinterpret_cast<char*>(&version), sizeof(version));
+        in.read(reinterpret_cast<char*>(&count), sizeof(count));
+        if (!in.good() || version != 1) return false;
+
+        auto read_str = [&](std::string& s) -> bool {
+            std::uint16_t len = 0;
+            in.read(reinterpret_cast<char*>(&len), sizeof(len));
+            if (!in.good()) return false;
+            s.resize(len);
+            if (len > 0) in.read(s.data(), len);
+            return in.good();
+        };
+        auto read_rings = [&](std::vector<std::vector<FixedPoint>>& rings) -> bool {
+            std::uint32_t rcnt = 0;
+            in.read(reinterpret_cast<char*>(&rcnt), sizeof(rcnt));
+            if (!in.good()) return false;
+            rings.resize(rcnt);
+            for (std::uint32_t ri = 0; ri < rcnt; ++ri) {
+                std::uint32_t pcnt = 0;
+                in.read(reinterpret_cast<char*>(&pcnt), sizeof(pcnt));
+                if (!in.good()) return false;
+                rings[ri].resize(pcnt);
+                for (std::uint32_t pi = 0; pi < pcnt; ++pi) {
+                    in.read(reinterpret_cast<char*>(&rings[ri][pi].lat_e5), sizeof(std::int32_t));
+                    in.read(reinterpret_cast<char*>(&rings[ri][pi].lon_e5), sizeof(std::int32_t));
+                }
+                if (!in.good()) return false;
+            }
+            return true;
+        };
+
+        for (std::uint32_t i = 0; i < count; ++i) {
+            std::int32_t lvl = 0;
+            in.read(reinterpret_cast<char*>(&lvl), sizeof(lvl));
+            std::string name, iso;
+            std::vector<std::vector<FixedPoint>> outers, inners;
+            if (!in.good() || !read_str(name) || !read_str(iso) ||
+                !read_rings(outers) || !read_rings(inners)) {
+                return false;
+            }
+            add_boundary(lvl, name, iso, std::move(outers), std::move(inners));
+        }
+        return true;
+    }
+
+    // Fallback: treat as an .osm.pbf containing boundary=administrative relations
+    in.close();
+    std::string work_dir = "/tmp/osm2sync-bounds-load";
+    std::error_code ec;
+    std::filesystem::create_directories(work_dir, ec);
+    MmapNodeStore ns(work_dir + "/nodes.bin");
+    std::unordered_set<std::int64_t> rel_ways;
+    struct BRel {
+        int level = 8;
+        std::string name;
+        std::string iso;
+        std::vector<std::pair<std::int64_t, std::string>> members;
+    };
+    std::vector<BRel> rels;
+
+    struct PbfPass1 : public osmium::handler::Handler {
+        MmapNodeStore& ns;
+        std::unordered_set<std::int64_t>& rel_ways;
+        std::vector<BRel>& rels;
+        PbfPass1(MmapNodeStore& n, std::unordered_set<std::int64_t>& rw, std::vector<BRel>& r)
+            : ns(n), rel_ways(rw), rels(r) {}
+        void node(const osmium::Node& n) {
+            if (n.location().valid()) {
+                ns.put(n.id(),
+                       static_cast<std::int32_t>(std::llround(n.location().lat() * 1e5)),
+                       static_cast<std::int32_t>(std::llround(n.location().lon() * 1e5)));
+            }
+        }
+        void relation(const osmium::Relation& r) {
+            const char* bval = r.tags().get_value_by_key("boundary");
+            if (!bval) return;
+            std::string bs(bval);
+            if (bs != "administrative" && bs != "census") return;
+            BRel br;
+            if (bs == "census") {
+                br.level = 9;
+            } else {
+                const char* al = r.tags().get_value_by_key("admin_level");
+                std::string als = al ? al : "";
+                if (als == "2") br.level = 2;
+                else if (als == "4") br.level = 4;
+                else if (als == "6") br.level = 6;
+                else if (als == "8" || als == "9") br.level = 8;
+                else return;
+            }
+            const char* iso3 = r.tags().get_value_by_key("ISO3166-1:alpha3");
+            const char* iso2_1 = r.tags().get_value_by_key("ISO3166-1:alpha2");
+            if (iso3) br.iso = iso3;
+            else if (iso2_1) br.iso = RoutingSemantics::normalize_country_code(iso2_1);
+            const char* nm = r.tags().get_value_by_key("name");
+            br.name = nm ? nm : "";
+            if (br.level == 4) {
+                const char* iso2 = r.tags().get_value_by_key("ISO3166-2");
+                std::string i2 = iso2 ? iso2 : "";
+                if (br.iso.empty() && i2.size() >= 3 && i2[2] == '-') {
+                    br.iso = RoutingSemantics::normalize_country_code(i2.substr(0, 2));
+                }
+                std::string nst = RoutingSemantics::normalize_state_code(!i2.empty() ? i2 : br.name, br.iso);
+                if (!nst.empty()) br.name = nst;
+            }
+            for (const auto& m : r.members()) {
+                if (m.type() == osmium::item_type::way) {
+                    rel_ways.insert(m.ref());
+                    br.members.emplace_back(m.ref(), m.role());
+                }
+            }
+            if (!br.members.empty()) rels.push_back(std::move(br));
+        }
+    };
+
+    try {
+        PbfPass1 h1(ns, rel_ways, rels);
+        osmium::io::Reader r1(path, osmium::osm_entity_bits::node | osmium::osm_entity_bits::relation);
+        osmium::apply(r1, h1);
+        r1.close();
+
+        std::unordered_map<std::int64_t, std::vector<FixedPoint>> way_pts;
+        struct PbfPass2 : public osmium::handler::Handler {
+            MmapNodeStore& ns;
+            const std::unordered_set<std::int64_t>& rel_ways;
+            std::unordered_map<std::int64_t, std::vector<FixedPoint>>& way_pts;
+            PbfPass2(MmapNodeStore& n, const std::unordered_set<std::int64_t>& rw,
+                     std::unordered_map<std::int64_t, std::vector<FixedPoint>>& wp)
+                : ns(n), rel_ways(rw), way_pts(wp) {}
+            void way(const osmium::Way& w) {
+                if (rel_ways.find(w.id()) == rel_ways.end()) return;
+                std::vector<FixedPoint> pts;
+                pts.reserve(w.nodes().size());
+                for (const auto& nr : w.nodes()) {
+                    FixedPoint fp{};
+                    if (ns.get(nr.ref(), fp)) pts.push_back(fp);
+                }
+                if (pts.size() >= 2) way_pts.emplace(w.id(), std::move(pts));
+            }
+        };
+        PbfPass2 h2(ns, rel_ways, way_pts);
+        osmium::io::Reader r2(path, osmium::osm_entity_bits::way);
+        osmium::apply(r2, h2);
+        r2.close();
+
+        for (const auto& rel : rels) {
+            std::vector<std::vector<FixedPoint>> ow, iw;
+            bool ok = true;
+            for (const auto& [wid, role] : rel.members) {
+                auto it = way_pts.find(wid);
+                if (it == way_pts.end()) { ok = false; break; }
+                if (role == "inner") iw.push_back(it->second);
+                else ow.push_back(it->second);
+            }
+            if (!ok) continue;
+            auto outers = merge_rings(std::move(ow));
+            if (outers.empty()) continue;
+            auto inners = merge_rings(std::move(iw));
+            add_boundary(rel.level, rel.name, rel.iso, std::move(outers), std::move(inners));
+        }
+    } catch (...) {
+        std::filesystem::remove_all(work_dir, ec);
+        return false;
+    }
+    std::filesystem::remove_all(work_dir, ec);
+    return true;
+}
+
 void AdminSpatialIndex::build_index() {
     impl_->boundary_grid.clear();
     impl_->global_boundaries.clear();
@@ -1461,6 +1681,11 @@ OsmReader::Result OsmReader::read_pbf(const CompileConfig& cfg, const RegionProf
     // ------------------------------------------------------------------------
     // Assemble Relations & Build AdminSpatialIndex
     // ------------------------------------------------------------------------
+    if (!cfg.bounds_file.empty()) {
+        if (!result.admin_index.load_bounds_file(cfg.bounds_file)) {
+            throw std::runtime_error("Failed to load bounds file: " + cfg.bounds_file);
+        }
+    }
     auto assemble_rings = [&](const RelRecord& rel,
                               std::vector<std::vector<FixedPoint>>& outer_rings,
                               std::vector<std::vector<FixedPoint>>& inner_rings) -> bool {
@@ -1501,8 +1726,17 @@ OsmReader::Result OsmReader::read_pbf(const CompileConfig& cfg, const RegionProf
                 }
                 std::string iso = first_non_empty(rel.tags, "ISO3166-1:alpha3", "ISO3166-1:alpha2");
                 if (iso.size() == 2) iso = RoutingSemantics::normalize_country_code(iso);
+                std::string bname = get_tag_or_empty(rel.tags, "name");
+                if (level == 4) {
+                    std::string iso2 = get_tag_or_empty(rel.tags, "ISO3166-2");
+                    if (iso.empty() && iso2.size() >= 3 && iso2[2] == '-') {
+                        iso = RoutingSemantics::normalize_country_code(iso2.substr(0, 2));
+                    }
+                    std::string norm_st = RoutingSemantics::normalize_state_code(!iso2.empty() ? iso2 : bname, iso);
+                    if (!norm_st.empty()) bname = norm_st;
+                }
                 result.admin_index.add_boundary(
-                    level, get_tag_or_empty(rel.tags, "name"), iso, std::move(outers), std::move(inners));
+                    level, bname, iso, std::move(outers), std::move(inners));
             } else if (kind == 1) {
                 const std::string& type = get_tag_or_empty(rel.tags, "type");
                 if (type == "multipolygon") {
@@ -1647,6 +1881,9 @@ OsmReader::Result OsmReader::read_pbf(const CompileConfig& cfg, const RegionProf
                 if (ap.city.empty()) ap.city = adm.city;
                 if (ap.state.empty()) ap.state = !adm.state.empty() ? adm.state : cfg.default_state;
             }
+            if (!ap.state.empty()) {
+                ap.state = RoutingSemantics::normalize_state_code(ap.state, ap.country);
+            }
             addr_spiller.write_address(QuadtreeCode::coarse_tile_id(ap.lat_e5, ap.lon_e5), ap);
             ++result.summary.address_points;
         }
@@ -1669,6 +1906,9 @@ OsmReader::Result OsmReader::read_pbf(const CompileConfig& cfg, const RegionProf
                 auto adm = result.admin_index.lookup(poi.lat_e5, poi.lon_e5);
                 if (poi.city.empty()) poi.city = adm.city;
                 if (poi.state.empty()) poi.state = !adm.state.empty() ? adm.state : cfg.default_state;
+            }
+            if (!poi.state.empty()) {
+                poi.state = RoutingSemantics::normalize_state_code(poi.state, poi.country);
             }
             poi_spiller.write_poi(QuadtreeCode::coarse_tile_id(poi.lat_e5, poi.lon_e5), poi);
             ++result.summary.pois;
@@ -1764,6 +2004,9 @@ OsmReader::Result OsmReader::read_pbf(const CompileConfig& cfg, const RegionProf
                     if (seg.county.empty()) seg.county = !adm.county.empty() ? adm.county : cfg.default_county;
                     if (seg.country.empty()) seg.country = !adm.country.empty() ? adm.country : RoutingSemantics::normalize_country_code(cfg.default_country);
                 }
+                if (!seg.state.empty()) {
+                    seg.state = RoutingSemantics::normalize_state_code(seg.state, seg.country);
+                }
                 seg.postcode = normalize_postcode_list(seg.postcode, seg.country);
 
                 road_spiller.write_road(QuadtreeCode::coarse_tile_id(mid.lat_e5, mid.lon_e5), seg);
@@ -1781,6 +2024,15 @@ OsmReader::Result OsmReader::read_pbf(const CompileConfig& cfg, const RegionProf
     minimap_spiller.flush();
 
     return result;
+}
+
+bool OsmReader::build_bounds(
+    const std::string& pbf_path,
+    const std::string& out_bounds_path,
+    const std::string& /*work_dir*/) {
+    AdminSpatialIndex idx;
+    if (!idx.load_bounds_file(pbf_path)) return false;
+    return idx.save_bounds_file(out_bounds_path);
 }
 
 } // namespace osm2sync

@@ -110,6 +110,7 @@ struct EdgePlacement {
 
 struct CompileConfig {
     std::string osm_input;
+    std::string bounds_file;
     std::string clip_geojson;
     std::string output_card_root;
     std::string assets_dir;

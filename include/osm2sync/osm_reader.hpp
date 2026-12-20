@@ -46,6 +46,10 @@ public:
     void add_place_point(const std::string& name, std::int32_t lat_e5, std::int32_t lon_e5, int rank);
     void build_index();
 
+    bool load_bounds_file(const std::string& path);
+    bool save_bounds_file(const std::string& path) const;
+    std::size_t boundary_count() const;
+
     AdminInfo lookup(std::int32_t lat_e5, std::int32_t lon_e5) const;
     std::string lookup_city(std::int32_t lat_e5, std::int32_t lon_e5) const;
 
@@ -67,6 +71,8 @@ public:
     };
 
     static Result read_pbf(const CompileConfig& cfg, const RegionProfile& profile);
+    static bool build_bounds(const std::string& pbf_path, const std::string& out_bounds_path,
+                             const std::string& work_dir = "/tmp/osm2sync-bounds-work");
 };
 
 } // namespace osm2sync
