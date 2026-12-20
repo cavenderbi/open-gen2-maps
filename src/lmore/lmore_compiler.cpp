@@ -3409,6 +3409,8 @@ std::vector<std::uint8_t> build_cell_shapes_points_record(
     for (int ei : cell_owned_edges) {
         auto pts = edge_cache.oriented_points(ei, segments.at(ei).points);
         FixedPoint pN = pts.back();
+        if (pN.lat_e5 < cell.min_lat_e5 || pN.lon_e5 < cell.min_lon_e5) continue;
+        if (pool_dxdy.size() >= 768) continue;
         std::uint64_t pk = pk_of(pN.lat_e5, pN.lon_e5);
         if (pool_idx_map.find(pk) == pool_idx_map.end()) {
             int idx = static_cast<int>(pool_dxdy.size());
@@ -3446,21 +3448,41 @@ std::vector<std::uint8_t> build_cell_shapes_points_record(
             auto pts = edge_cache.oriented_points(ei, segments.at(ei).points);
             FixedPoint p0 = pts.front();
             FixedPoint pN = pts.back();
-            int idx_n = pool_idx_map[pk_of(pN.lat_e5, pN.lon_e5)];
+            auto it_n = pool_idx_map.find(pk_of(pN.lat_e5, pN.lon_e5));
+            int idx_n = (it_n != pool_idx_map.end()) ? it_n->second : -1;
 
-            out.push_back(0x0E);
-            out.push_back(static_cast<std::uint8_t>(own_idx & 0x7F));
-            out.push_back(static_cast<std::uint8_t>(local_ord & 0xFF));
-            write_bigend128_u_vec(out, static_cast<std::uint64_t>(edge_attr_frame_offsets[k]));
-            int inter_count = std::max(0, static_cast<int>(pts.size()) - 2);
-            write_bigend128_u_vec(out, static_cast<std::uint64_t>(inter_count));
-            FixedPoint prev = p0;
-            for (std::size_t i = 1; i + 1 < pts.size(); ++i) {
-                write_bigend128_s_vec(out, pts[i].lat_e5 - prev.lat_e5);
-                write_bigend128_s_vec(out, pts[i].lon_e5 - prev.lon_e5);
-                prev = pts[i];
+            if (idx_n >= 0 && idx_n < 768) {
+                std::uint8_t low2 = (idx_n < 256) ? 2u : ((idx_n < 512) ? 1u : 3u);
+                out.push_back(static_cast<std::uint8_t>(0x0Cu | low2));
+                out.push_back(static_cast<std::uint8_t>(own_idx & 0x7F));
+                out.push_back(static_cast<std::uint8_t>(local_ord & 0xFF));
+                write_bigend128_u_vec(out, static_cast<std::uint64_t>(edge_attr_frame_offsets[k]));
+                int inter_count = std::max(0, static_cast<int>(pts.size()) - 2);
+                write_bigend128_u_vec(out, static_cast<std::uint64_t>(inter_count));
+                FixedPoint prev = p0;
+                for (std::size_t i = 1; i + 1 < pts.size(); ++i) {
+                    write_bigend128_s_vec(out, pts[i].lat_e5 - prev.lat_e5);
+                    write_bigend128_s_vec(out, pts[i].lon_e5 - prev.lon_e5);
+                    prev = pts[i];
+                }
+                out.push_back(static_cast<std::uint8_t>(idx_n & 0xFF));
+            } else {
+                // Out-of-cell SW endpoint or pool >= 768: use low2=0 with signed deltas for all pts[1..N].
+                out.push_back(0x0Cu);
+                out.push_back(static_cast<std::uint8_t>(own_idx & 0x7F));
+                out.push_back(static_cast<std::uint8_t>(local_ord & 0xFF));
+                write_bigend128_u_vec(out, static_cast<std::uint64_t>(edge_attr_frame_offsets[k]));
+                write_bigend128_s_vec(out, 0);
+                write_bigend128_u_vec(out, 0);
+                int delta_count = std::max(0, static_cast<int>(pts.size()) - 2);
+                write_bigend128_u_vec(out, static_cast<std::uint64_t>(delta_count));
+                FixedPoint prev = p0;
+                for (std::size_t i = 1; i < pts.size(); ++i) {
+                    write_bigend128_s_vec(out, pts[i].lat_e5 - prev.lat_e5);
+                    write_bigend128_s_vec(out, pts[i].lon_e5 - prev.lon_e5);
+                    prev = pts[i];
+                }
             }
-            out.push_back(static_cast<std::uint8_t>(idx_n & 0xFF));
             ++k;
         }
     }
