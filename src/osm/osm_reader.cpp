@@ -1027,6 +1027,7 @@ bool AdminSpatialIndex::load_bounds_file(const std::string& path) {
         osmium::io::Reader r1(path, osmium::osm_entity_bits::node | osmium::osm_entity_bits::relation);
         osmium::apply(r1, h1);
         r1.close();
+        ns.finish_writes();
 
         std::unordered_map<std::int64_t, std::vector<FixedPoint>> way_pts;
         struct PbfPass2 : public osmium::handler::Handler {
