@@ -279,4 +279,72 @@ TEST(AcTest, NormalizeCountryNames) {
     EXPECT_EQ(osm2sync::RoutingSemantics::normalize_country_code("United Arab Emirates"), "ARE");
 }
 
+TEST(AcTest, NormalizeStateNames) {
+    EXPECT_EQ(osm2sync::RoutingSemantics::normalize_state_code("North Carolina", "USA"), "NC");
+    EXPECT_EQ(osm2sync::RoutingSemantics::normalize_state_code("US-NC", "USA"), "NC");
+    EXPECT_EQ(osm2sync::RoutingSemantics::normalize_state_code("nc", "USA"), "NC");
+    EXPECT_EQ(osm2sync::RoutingSemantics::normalize_state_code("N.C.", "USA"), "NC");
+    EXPECT_EQ(osm2sync::RoutingSemantics::normalize_state_code("District of Columbia", "USA"), "DC");
+    EXPECT_EQ(osm2sync::RoutingSemantics::normalize_state_code("Ontario", "CAN"), "ON");
+    EXPECT_EQ(osm2sync::RoutingSemantics::normalize_state_code("CA-QC", "CAN"), "QC");
+    EXPECT_EQ(osm2sync::RoutingSemantics::normalize_state_code("New South Wales", "AUS"), "NSW");
+    EXPECT_EQ(osm2sync::RoutingSemantics::normalize_state_code("Bayern", "DEU"), "Bayern");
+}
+
+TEST(AcTest, SpatialAddressSnappingMismatchedCityOrStreet) {
+    namespace fs = std::filesystem;
+    std::string work_dir = "/tmp/osm2sync_test_spatial_addr";
+    fs::remove_all(work_dir);
+    fs::create_directories(work_dir);
+
+    osm2sync::OsmReader::Result osm_res;
+    osm_res.summary.work_dir = work_dir;
+    osm_res.summary.num_buckets = 1;
+    osm_res.summary.min_lat_e5 = 3520000;
+    osm_res.summary.max_lat_e5 = 3530000;
+    osm_res.summary.min_lon_e5 = -8110000;
+    osm_res.summary.max_lon_e5 = -8100000;
+
+    {
+        osm2sync::TileSpillWriter road_spiller(work_dir, "roads", 1);
+        osm2sync::RoadSegment seg;
+        seg.name = "Wilkinson Boulevard";
+        seg.city = "Belmont";
+        seg.state = "NC";
+        seg.country = "USA";
+        seg.start_node_id = 1;
+        seg.end_node_id = 2;
+        seg.points = {{3524000, -8104000}, {3524000, -8103000}};
+        road_spiller.write_road(0, seg);
+        road_spiller.flush();
+    }
+    {
+        osm2sync::TileSpillWriter addr_spiller(work_dir, "addr", 1);
+        osm2sync::AddressPoint ap;
+        ap.house_number = "100";
+        ap.street = "E Wilkinson Blvd"; // different directional + abbreviation
+        ap.city = "Mount Holly";         // mismatched city
+        ap.state = "NC";
+        ap.country = "USA";
+        ap.lat_e5 = 3524020;             // ~20m north of Wilkinson Boulevard
+        ap.lon_e5 = -8103500;
+        addr_spiller.write_address(0, ap);
+        addr_spiller.flush();
+    }
+
+    osm2sync::LmoreCompiler::Result lmore_res;
+    osm2sync::CompileConfig cfg;
+    cfg.work_dir = work_dir;
+    cfg.default_country = "USA";
+    cfg.default_state = "NC";
+    osm2sync::RegionProfile prof = osm2sync::RegionProfile::from_strings("NA", "NA_UC");
+
+    std::string ac_out = work_dir + "/ac.bin";
+    auto res = osm2sync::AcCompiler::compile(osm_res, lmore_res, ac_out, prof, cfg);
+    EXPECT_EQ(res.street_count, 1u);
+    EXPECT_EQ(res.house_points, 1u);
+
+    fs::remove_all(work_dir);
+}
+
 } // namespace

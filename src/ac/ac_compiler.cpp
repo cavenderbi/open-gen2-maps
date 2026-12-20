@@ -174,16 +174,11 @@ std::string canonical_street_key(const std::string& raw) {
 }
 
 std::string country_display_name(const std::string& iso) {
-    std::string up = to_upper_ascii(iso);
-    if (up == "USA" || up == "US") return "United States";
-    if (up == "CAN" || up == "CA") return "Canada";
-    if (up == "MEX" || up == "MX") return "Mexico";
-    if (up == "GBR" || up == "UK" || up == "GB") return "United Kingdom";
-    if (up == "DEU" || up == "DE") return "Germany";
-    if (up == "FRA" || up == "FR") return "France";
-    if (up == "AUS" || up == "AU") return "Australia";
-    if (up == "NZL" || up == "NZ") return "New Zealand";
-    return iso.empty() ? std::string("Unknown") : iso;
+    // OEM cards (A12, F11, K8) store the 3-letter ISO 3166-1 alpha-3 code as the country name;
+    // SYNC 2's UI truncates longer strings (e.g. "United States" -> "Uni").
+    std::string norm = RoutingSemantics::normalize_country_code(iso);
+    if (!norm.empty()) return norm;
+    return iso.empty() ? std::string("UNK") : to_upper_ascii(iso);
 }
 
 int parse_house_number(const std::string& s) {
@@ -2131,7 +2126,9 @@ AcCompiler::Result AcCompiler::compile(
 
     std::string def_country = RoutingSemantics::normalize_country_code(cfg.default_country);
     if (def_country.empty()) def_country = cfg.default_country.empty() ? "USA" : cfg.default_country;
-    std::string def_state = cfg.default_state.empty() ? "NA" : collapse_spaces(cfg.default_state);
+    std::string def_state = cfg.default_state.empty()
+        ? std::string()
+        : RoutingSemantics::normalize_state_code(collapse_spaces(cfg.default_state), def_country);
     std::string def_city = cfg.default_city.empty() ? "Unknown" : collapse_spaces(cfg.default_city);
 
     std::int32_t center_lat_e5 = (osm_data.summary.min_lat_e5 + osm_data.summary.max_lat_e5) / 2;
@@ -2207,6 +2204,7 @@ AcCompiler::Result AcCompiler::compile(
 
     StreamPool seg_pool{spill_dir, "seg_", {}, {}};
     std::uint64_t road_idx = 0;
+    std::unordered_map<std::string, std::unordered_map<std::string, std::uint64_t>> country_state_counts;
 
     for (int b = 0; b < osm_data.summary.num_buckets; ++b) {
         std::vector<RoadSegment> roads;
@@ -2232,8 +2230,11 @@ AcCompiler::Result AcCompiler::compile(
             std::string eff_country = collapse_spaces(norm_country.empty() ? raw_country : norm_country);
             if (eff_country.empty()) eff_country = def_country;
 
-            std::string eff_state = collapse_spaces(!seg.state.empty() ? seg.state : def_state);
-            if (eff_state.empty()) eff_state = def_state;
+            std::string eff_state = RoutingSemantics::normalize_state_code(
+                !seg.state.empty() ? collapse_spaces(seg.state) : def_state, eff_country);
+            if (!eff_state.empty()) {
+                country_state_counts[eff_country][eff_state] += 1;
+            }
             std::string eff_city = collapse_spaces(!seg.city.empty() ? seg.city : def_city);
             if (eff_city.empty()) eff_city = def_city;
 
@@ -2260,10 +2261,49 @@ AcCompiler::Result AcCompiler::compile(
     placements.clear();
     placements.shrink_to_fit();
 
+    // Resolve any empty-state bucket per country: merge into dominant state (>=80%) or label "Unknown".
+    std::unordered_map<std::string, std::string> country_fallback_state;
+    for (const auto& [c, counts] : country_state_counts) {
+        std::uint64_t total = 0;
+        std::string best_state;
+        std::uint64_t best_cnt = 0;
+        for (const auto& [st, cnt] : counts) {
+            total += cnt;
+            if (cnt > best_cnt) {
+                best_cnt = cnt;
+                best_state = st;
+            }
+        }
+        if (total > 0 && best_cnt * 5 >= total * 4) {
+            country_fallback_state[c] = best_state;
+        }
+    }
+    for (auto& st : states_info) {
+        if (!st.state.empty()) continue;
+        auto fit = country_fallback_state.find(st.country);
+        std::string target_state = (fit != country_fallback_state.end()) ? fit->second : std::string("Unknown");
+        auto tit = state_key_to_id.find(std::make_pair(st.country, target_state));
+        if (tit != state_key_to_id.end() && tit->second != st.id) {
+            fs::path src_p = spill_dir / ("seg_" + std::to_string(st.id) + ".bin");
+            fs::path dst_p = spill_dir / ("seg_" + std::to_string(tit->second) + ".bin");
+            std::ifstream src(src_p, std::ios::binary);
+            std::ofstream dst(dst_p, std::ios::binary | std::ios::app);
+            if (src.is_open() && dst.is_open()) {
+                dst << src.rdbuf();
+            }
+            src.close();
+            fs::remove(src_p, ec);
+        } else {
+            st.state = target_state;
+            state_key_to_id.emplace(std::make_pair(st.country, target_state), st.id);
+        }
+    }
+
     // Case-insensitive state lookup for address points
     std::unordered_map<std::string, std::size_t> upper_state_lookup;
     for (const auto& st : states_info) {
-        upper_state_lookup.emplace(to_upper_ascii(st.country) + "\0" + to_upper_ascii(st.state), st.id);
+        if (st.state.empty()) continue;
+        upper_state_lookup.emplace(to_upper_ascii(st.country) + std::string(1, '\0') + to_upper_ascii(st.state), st.id);
     }
 
     StreamPool addr_pool{spill_dir, "addr_", {}, {}};
@@ -2281,10 +2321,18 @@ AcCompiler::Result AcCompiler::compile(
 
             std::string raw_country = !ap.country.empty() ? ap.country : def_country;
             std::string norm_country = RoutingSemantics::normalize_country_code(raw_country);
-            std::string c_up = to_upper_ascii(collapse_spaces(norm_country.empty() ? raw_country : norm_country));
-            std::string s_up = to_upper_ascii(collapse_spaces(!ap.state.empty() ? ap.state : def_state));
+            std::string eff_country = collapse_spaces(norm_country.empty() ? raw_country : norm_country);
+            if (eff_country.empty()) eff_country = def_country;
+            std::string c_up = to_upper_ascii(eff_country);
+            std::string eff_state = RoutingSemantics::normalize_state_code(
+                !ap.state.empty() ? collapse_spaces(ap.state) : def_state, c_up);
+            if (eff_state.empty()) {
+                auto fit = country_fallback_state.find(eff_country);
+                eff_state = (fit != country_fallback_state.end()) ? fit->second : std::string("Unknown");
+            }
+            std::string s_up = to_upper_ascii(eff_state);
 
-            auto sit = upper_state_lookup.find(c_up + "\0" + s_up);
+            auto sit = upper_state_lookup.find(c_up + std::string(1, '\0') + s_up);
             if (sit == upper_state_lookup.end()) continue;
             std::size_t sid = sit->second;
 
@@ -2374,7 +2422,7 @@ AcCompiler::Result AcCompiler::compile(
     // Fallback if zero streets
     if (total_streets == 0) {
         CityHeader ch{def_city, center_lat_e5, center_lon_e5, 0, 1};
-        StateHeader sh{0, def_state, {ch}, kDefaultLanguage};
+        StateHeader sh{0, def_state.empty() ? std::string("Unknown") : def_state, {ch}, kDefaultLanguage};
         country_states[def_country].push_back(std::move(sh));
         total_streets = 1;
     }
@@ -2678,20 +2726,110 @@ AcCompiler::Result AcCompiler::compile(
                 city_lookups.emplace(to_upper_ascii(ckv.first), std::move(cl));
             }
             SpilledAddr sap;
+            struct SpatialSeg {
+                std::int32_t lat0, lon0, lat1, lon1;
+                std::string canon;
+                std::string city;
+                StreetAccum* street = nullptr;
+            };
+            bool grid_built = false;
+            std::unordered_map<std::uint64_t, std::vector<SpatialSeg>> spatial_grid;
+            auto grid_key = [](std::int32_t clat, std::int32_t clon) -> std::uint64_t {
+                return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(clat)) << 32) |
+                       static_cast<std::uint32_t>(clon);
+            };
+            auto cell_of = [](std::int32_t v) -> std::int32_t {
+                return v >= 0 ? (v / 1000) : ((v - 999) / 1000);
+            };
+            auto ensure_spatial_grid = [&]() {
+                if (grid_built) return;
+                grid_built = true;
+                for (auto& ckv : by_city) {
+                    for (auto& skv : ckv.second) {
+                        std::string ck = canonical_street_key(skv.first);
+                        const auto& eps = skv.second.endpoint_nodes;
+                        for (std::size_t ei = 0; ei + 1 < eps.size(); ei += 2) {
+                            auto it0 = node_coords.find(eps[ei]);
+                            auto it1 = node_coords.find(eps[ei + 1]);
+                            if (it0 == node_coords.end() || it1 == node_coords.end()) continue;
+                            SpatialSeg ss{it0->second.first, it0->second.second,
+                                          it1->second.first, it1->second.second,
+                                          ck, ckv.first, &skv.second};
+                            std::int32_t mid_lat = (ss.lat0 + ss.lat1) / 2;
+                            std::int32_t mid_lon = (ss.lon0 + ss.lon1) / 2;
+                            spatial_grid[grid_key(cell_of(mid_lat), cell_of(mid_lon))].push_back(std::move(ss));
+                        }
+                    }
+                }
+            };
+            auto pt_seg_dist_sq = [](std::int32_t plat, std::int32_t plon, const SpatialSeg& s) -> double {
+                double dx = static_cast<double>(s.lon1 - s.lon0);
+                double dy = static_cast<double>(s.lat1 - s.lat0);
+                double len2 = dx * dx + dy * dy;
+                double t = 0.0;
+                if (len2 > 0.0) {
+                    t = ((plon - s.lon0) * dx + (plat - s.lat0) * dy) / len2;
+                    t = std::max(0.0, std::min(1.0, t));
+                }
+                double px = s.lon0 + t * dx - plon;
+                double py = s.lat0 + t * dy - plat;
+                return px * px + py * py;
+            };
+
             while (read_spilled_addr(afs, sap)) {
-                auto cl_it = city_lookups.find(to_upper_ascii(sap.city));
-                if (cl_it == city_lookups.end()) continue;
-                auto& cl = cl_it->second;
                 StreetAccum* target = nullptr;
-                auto eit = cl.exact->find(sap.street);
-                if (eit != cl.exact->end()) target = &eit->second;
-                if (!target) {
-                    auto uit = cl.upper.find(to_upper_ascii(sap.street));
-                    if (uit != cl.upper.end()) target = uit->second;
+                std::string matched_city = sap.city;
+                std::string sap_canon = canonical_street_key(sap.street);
+                auto cl_it = city_lookups.find(to_upper_ascii(sap.city));
+                if (cl_it != city_lookups.end()) {
+                    auto& cl = cl_it->second;
+                    auto eit = cl.exact->find(sap.street);
+                    if (eit != cl.exact->end()) target = &eit->second;
+                    if (!target) {
+                        auto uit = cl.upper.find(to_upper_ascii(sap.street));
+                        if (uit != cl.upper.end()) target = uit->second;
+                    }
+                    if (!target && !sap_canon.empty()) {
+                        auto cit = cl.canon.find(sap_canon);
+                        if (cit != cl.canon.end()) target = cit->second;
+                    }
                 }
                 if (!target) {
-                    auto cit = cl.canon.find(canonical_street_key(sap.street));
-                    if (cit != cl.canon.end()) target = cit->second;
+                    ensure_spatial_grid();
+                    std::int32_t clat = cell_of(sap.lat_e5);
+                    std::int32_t clon = cell_of(sap.lon_e5);
+                    StreetAccum* best_canon = nullptr;
+                    double best_canon_d2 = 150.0 * 150.0;
+                    std::string best_canon_city;
+                    StreetAccum* best_any = nullptr;
+                    double best_any_d2 = 100.0 * 100.0;
+                    std::string best_any_city;
+                    for (std::int32_t dlat = -1; dlat <= 1; ++dlat) {
+                        for (std::int32_t dlon = -1; dlon <= 1; ++dlon) {
+                            auto git = spatial_grid.find(grid_key(clat + dlat, clon + dlon));
+                            if (git == spatial_grid.end()) continue;
+                            for (const auto& s : git->second) {
+                                double d2 = pt_seg_dist_sq(sap.lat_e5, sap.lon_e5, s);
+                                if (!sap_canon.empty() && s.canon == sap_canon && d2 < best_canon_d2) {
+                                    best_canon_d2 = d2;
+                                    best_canon = s.street;
+                                    best_canon_city = s.city;
+                                }
+                                if (d2 < best_any_d2) {
+                                    best_any_d2 = d2;
+                                    best_any = s.street;
+                                    best_any_city = s.city;
+                                }
+                            }
+                        }
+                    }
+                    if (best_canon) {
+                        target = best_canon;
+                        matched_city = best_canon_city;
+                    } else if (best_any) {
+                        target = best_any;
+                        matched_city = best_any_city;
+                    }
                 }
                 if (target) {
                     target->houses.push_back({sap.house_num, sap.lon_e5, sap.lat_e5});
@@ -2703,7 +2841,7 @@ AcCompiler::Result AcCompiler::compile(
                             std::string z = trim_str(sap.postcode.substr(p, q - p));
                             if (!z.empty()) {
                                 target->zips.insert(z);
-                                city_zips[sap.city].insert(z);
+                                city_zips[matched_city].insert(z);
                             }
                             p = q + 1;
                         }
