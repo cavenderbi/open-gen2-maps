@@ -26,7 +26,7 @@ jobs:
       - name: Install native build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake g++ zlib1g-dev libexpat1-dev libbz2-dev libgtest-dev
+          sudo apt-get install -y cmake g++ python3 iso-codes zlib1g-dev libexpat1-dev libbz2-dev libgtest-dev
 
       - name: Determine release version and tag
         id: meta

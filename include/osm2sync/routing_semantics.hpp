@@ -27,6 +27,14 @@ public:
 
     // Normalize country code to ISO-3 (e.g. "US" -> "USA")
     static std::string normalize_country_code(const std::string& raw);
+
+    // Normalize state/province names & ISO3166-2 codes to postal abbreviation for USA/CAN/AUS
+    // (e.g. "North Carolina" / "US-NC" -> "NC"). Returns trimmed raw text for other regions.
+    static std::string normalize_state_code(const std::string& raw, const std::string& country_iso = "");
+
+    // Abbreviate street directional prefixes/suffixes and USPS street-type suffixes
+    // (e.g. "South Main Street" -> "S Main St", "North Street" -> "North St").
+    static std::string abbreviate_street_name(const std::string& raw);
 };
 
 } // namespace osm2sync

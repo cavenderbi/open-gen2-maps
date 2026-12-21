@@ -63,12 +63,26 @@ if(BZIP2_FOUND)
     target_link_libraries(osm2sync_deps INTERFACE BZip2::BZip2)
 endif()
 
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(GENERATED_ISO_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated/iso_tables.hpp")
+add_custom_command(
+    OUTPUT "${GENERATED_ISO_HEADER}"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/gen_iso_tables.py"
+            --out "${GENERATED_ISO_HEADER}"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/scripts/gen_iso_tables.py"
+            /usr/share/iso-codes/json/iso_3166-1.json
+            /usr/share/iso-codes/json/iso_3166-2.json
+    COMMENT "Generating ISO 3166-1/2 lookup tables"
+)
+
 # Core library (codecs, routing semantics, tile spiller)
 add_library(osm2sync_core STATIC
     src/core/codec.cpp
     src/core/routing_semantics.cpp
     src/core/tile_spiller.cpp
+    "${GENERATED_ISO_HEADER}"
 )
+target_include_directories(osm2sync_core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(osm2sync_core PUBLIC osm2sync_deps)
 
 # OSM PBF reader + mmap node store + admin spatial index

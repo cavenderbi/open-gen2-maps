@@ -1282,7 +1282,7 @@ OsmReader::Result OsmReader::read_pbf(const CompileConfig& cfg, const RegionProf
         ap.lat_e5 = lat_e5;
         ap.lon_e5 = lon_e5;
         ap.house_number = std::to_string(num);
-        ap.street = collapse_spaces(street);
+        ap.street = RoutingSemantics::abbreviate_street_name(street);
         ap.city = collapse_spaces(first_non_empty(tags, "addr:city", "is_in:city"));
         ap.state = trim_str(first_non_empty(tags, "addr:state", "is_in:state"));
         std::string ctry = RoutingSemantics::normalize_country_code(first_non_empty(tags, "addr:country", "is_in:country_code"));
@@ -1361,7 +1361,7 @@ OsmReader::Result OsmReader::read_pbf(const CompileConfig& cfg, const RegionProf
 
             const std::string& place = get_tag_or_empty(tags, "place");
             if (!place.empty()) {
-                std::string label = collapse_spaces(get_tag_or_empty(tags, "name"));
+                std::string label = RoutingSemantics::abbreviate_street_name(get_tag_or_empty(tags, "name"));
                 if (!label.empty()) {
                     int rank = place_fallback_rank(place);
                     if (rank >= 0) {
@@ -1587,7 +1587,7 @@ OsmReader::Result OsmReader::read_pbf(const CompileConfig& cfg, const RegionProf
             }
 
             if (road_style >= 0 || minimap_rail || a_style >= 0) {
-                std::string label = collapse_spaces(get_tag_or_empty(tags, "name"));
+                std::string label = RoutingSemantics::abbreviate_street_name(get_tag_or_empty(tags, "name"));
                 std::uint32_t tile_id = QuadtreeCode::coarse_tile_id(pts[0].lat_e5, pts[0].lon_e5);
                 if (road_style >= 0) {
                     MinimapFeature mf;
@@ -1632,7 +1632,7 @@ OsmReader::Result OsmReader::read_pbf(const CompileConfig& cfg, const RegionProf
                 write_pod(routable_tmp_out, cls.lane_count);
                 write_pod(routable_tmp_out, cls.flags);
 
-                std::string name = collapse_spaces(get_tag_or_empty(tags, "name"));
+                std::string name = RoutingSemantics::abbreviate_street_name(get_tag_or_empty(tags, "name"));
                 std::string ref = trim_str(get_tag_or_empty(tags, "ref"));
                 if (ref.empty() && hw.size() >= 5 && hw.compare(hw.size() - 5, 5, "_link") == 0) {
                     ref = resolve_link_ref(tags);
@@ -1837,7 +1837,7 @@ OsmReader::Result OsmReader::read_pbf(const CompileConfig& cfg, const RegionProf
                 ap.lat_e5 = c.lat_e5;
                 ap.lon_e5 = c.lon_e5;
                 ap.house_number = std::to_string(num);
-                ap.street = collapse_spaces(street);
+                ap.street = RoutingSemantics::abbreviate_street_name(street);
                 ap.city = collapse_spaces(first_non_empty(rel.tags, "addr:city", "is_in:city"));
                 ap.state = trim_str(first_non_empty(rel.tags, "addr:state", "is_in:state"));
                 std::string ctry = RoutingSemantics::normalize_country_code(first_non_empty(rel.tags, "addr:country", "is_in:country_code"));

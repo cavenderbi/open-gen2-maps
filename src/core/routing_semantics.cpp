@@ -1,4 +1,5 @@
 #include "osm2sync/routing_semantics.hpp"
+#include "iso_tables.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -304,142 +305,146 @@ std::string RoutingSemantics::normalize_country_code(const std::string& raw) {
     std::string upper = trim_upper(raw);
     if (upper.empty()) return "";
 
-    static const std::unordered_map<std::string_view, std::string_view> kCountryMap = {
-        // ISO 3166-1 alpha-2 -> alpha-3 (all 249 officially assigned codes + common aliases)
-        {"AD", "AND"}, {"AE", "ARE"}, {"AF", "AFG"}, {"AG", "ATG"}, {"AI", "AIA"},
-        {"AL", "ALB"}, {"AM", "ARM"}, {"AO", "AGO"}, {"AQ", "ATA"}, {"AR", "ARG"},
-        {"AS", "ASM"}, {"AT", "AUT"}, {"AU", "AUS"}, {"AW", "ABW"}, {"AX", "ALA"},
-        {"AZ", "AZE"}, {"BA", "BIH"}, {"BB", "BRB"}, {"BD", "BGD"}, {"BE", "BEL"},
-        {"BF", "BFA"}, {"BG", "BGR"}, {"BH", "BHR"}, {"BI", "BDI"}, {"BJ", "BEN"},
-        {"BL", "BLM"}, {"BM", "BMU"}, {"BN", "BRN"}, {"BO", "BOL"}, {"BQ", "BES"},
-        {"BR", "BRA"}, {"BS", "BHS"}, {"BT", "BTN"}, {"BV", "BVT"}, {"BW", "BWA"},
-        {"BY", "BLR"}, {"BZ", "BLZ"}, {"CA", "CAN"}, {"CC", "CCK"}, {"CD", "COD"},
-        {"CF", "CAF"}, {"CG", "COG"}, {"CH", "CHE"}, {"CI", "CIV"}, {"CK", "COK"},
-        {"CL", "CHL"}, {"CM", "CMR"}, {"CN", "CHN"}, {"CO", "COL"}, {"CR", "CRI"},
-        {"CU", "CUB"}, {"CV", "CPV"}, {"CW", "CUW"}, {"CX", "CXR"}, {"CY", "CYP"},
-        {"CZ", "CZE"}, {"DE", "DEU"}, {"DJ", "DJI"}, {"DK", "DNK"}, {"DM", "DMA"},
-        {"DO", "DOM"}, {"DZ", "DZA"}, {"EC", "ECU"}, {"EE", "EST"}, {"EG", "EGY"},
-        {"EH", "ESH"}, {"EL", "GRC"}, {"ER", "ERI"}, {"ES", "ESP"}, {"ET", "ETH"},
-        {"FI", "FIN"}, {"FJ", "FJI"}, {"FK", "FLK"}, {"FM", "FSM"}, {"FO", "FRO"},
-        {"FR", "FRA"}, {"FX", "FRA"}, {"GA", "GAB"}, {"GB", "GBR"}, {"GD", "GRD"},
-        {"GE", "GEO"}, {"GF", "GUF"}, {"GG", "GGY"}, {"GH", "GHA"}, {"GI", "GIB"},
-        {"GL", "GRL"}, {"GM", "GMB"}, {"GN", "GIN"}, {"GP", "GLP"}, {"GQ", "GNQ"},
-        {"GR", "GRC"}, {"GS", "SGS"}, {"GT", "GTM"}, {"GU", "GUM"}, {"GW", "GNB"},
-        {"GY", "GUY"}, {"HK", "HKG"}, {"HM", "HMD"}, {"HN", "HND"}, {"HR", "HRV"},
-        {"HT", "HTI"}, {"HU", "HUN"}, {"ID", "IDN"}, {"IE", "IRL"}, {"IL", "ISR"},
-        {"IM", "IMN"}, {"IN", "IND"}, {"IO", "IOT"}, {"IQ", "IRQ"}, {"IR", "IRN"},
-        {"IS", "ISL"}, {"IT", "ITA"}, {"JE", "JEY"}, {"JM", "JAM"}, {"JO", "JOR"},
-        {"JP", "JPN"}, {"KE", "KEN"}, {"KG", "KGZ"}, {"KH", "KHM"}, {"KI", "KIR"},
-        {"KM", "COM"}, {"KN", "KNA"}, {"KP", "PRK"}, {"KR", "KOR"}, {"KW", "KWT"},
-        {"KY", "CYM"}, {"KZ", "KAZ"}, {"LA", "LAO"}, {"LB", "LBN"}, {"LC", "LCA"},
-        {"LI", "LIE"}, {"LK", "LKA"}, {"LR", "LBR"}, {"LS", "LSO"}, {"LT", "LTU"},
-        {"LU", "LUX"}, {"LV", "LVA"}, {"LY", "LBY"}, {"MA", "MAR"}, {"MC", "MCO"},
-        {"MD", "MDA"}, {"ME", "MNE"}, {"MF", "MAF"}, {"MG", "MDG"}, {"MH", "MHL"},
-        {"MK", "MKD"}, {"ML", "MLI"}, {"MM", "MMR"}, {"MN", "MNG"}, {"MO", "MAC"},
-        {"MP", "MNP"}, {"MQ", "MTQ"}, {"MR", "MRT"}, {"MS", "MSR"}, {"MT", "MLT"},
-        {"MU", "MUS"}, {"MV", "MDV"}, {"MW", "MWI"}, {"MX", "MEX"}, {"MY", "MYS"},
-        {"MZ", "MOZ"}, {"NA", "NAM"}, {"NC", "NCL"}, {"NE", "NER"}, {"NF", "NFK"},
-        {"NG", "NGA"}, {"NI", "NIC"}, {"NL", "NLD"}, {"NO", "NOR"}, {"NP", "NPL"},
-        {"NR", "NRU"}, {"NU", "NIU"}, {"NZ", "NZL"}, {"OM", "OMN"}, {"PA", "PAN"},
-        {"PE", "PER"}, {"PF", "PYF"}, {"PG", "PNG"}, {"PH", "PHL"}, {"PK", "PAK"},
-        {"PL", "POL"}, {"PM", "SPM"}, {"PN", "PCN"}, {"PR", "PRI"}, {"PS", "PSE"},
-        {"PT", "PRT"}, {"PW", "PLW"}, {"PY", "PRY"}, {"QA", "QAT"}, {"RE", "REU"},
-        {"RO", "ROU"}, {"RS", "SRB"}, {"RU", "RUS"}, {"RW", "RWA"}, {"SA", "SAU"},
-        {"SB", "SLB"}, {"SC", "SYC"}, {"SD", "SDN"}, {"SE", "SWE"}, {"SG", "SGP"},
-        {"SH", "SHN"}, {"SI", "SVN"}, {"SJ", "SJM"}, {"SK", "SVK"}, {"SL", "SLE"},
-        {"SM", "SMR"}, {"SN", "SEN"}, {"SO", "SOM"}, {"SR", "SUR"}, {"SS", "SSD"},
-        {"ST", "STP"}, {"SV", "SLV"}, {"SX", "SXM"}, {"SY", "SYR"}, {"SZ", "SWZ"},
-        {"TC", "TCA"}, {"TD", "TCD"}, {"TF", "ATF"}, {"TG", "TGO"}, {"TH", "THA"},
-        {"TJ", "TJK"}, {"TK", "TKL"}, {"TL", "TLS"}, {"TM", "TKM"}, {"TN", "TUN"},
-        {"TO", "TON"}, {"TR", "TUR"}, {"TT", "TTO"}, {"TV", "TUV"}, {"TW", "TWN"},
-        {"TZ", "TZA"}, {"UA", "UKR"}, {"UG", "UGA"}, {"UK", "GBR"}, {"UM", "UMI"},
-        {"US", "USA"}, {"UY", "URY"}, {"UZ", "UZB"}, {"VA", "VAT"}, {"VC", "VCT"},
-        {"VE", "VEN"}, {"VG", "VGB"}, {"VI", "VIR"}, {"VN", "VNM"}, {"VU", "VUT"},
-        {"WF", "WLF"}, {"WS", "WSM"}, {"XK", "XKX"}, {"YE", "YEM"}, {"YT", "MYT"},
-        {"ZA", "ZAF"}, {"ZM", "ZMB"}, {"ZW", "ZWE"},
-
-        // Full English & common local/OSM country names -> alpha-3
-        {"AFGHANISTAN", "AFG"}, {"ALBANIA", "ALB"}, {"ALGERIA", "DZA"}, {"ANDORRA", "AND"},
-        {"ANGOLA", "AGO"}, {"ARGENTINA", "ARG"}, {"ARMENIA", "ARM"}, {"AUSTRALIA", "AUS"},
-        {"AUSTRIA", "AUT"}, {"ÖSTERREICH", "AUT"}, {"AZERBAIJAN", "AZE"},
-        {"BAHAMAS", "BHS"}, {"THE BAHAMAS", "BHS"}, {"BAHRAIN", "BHR"}, {"BANGLADESH", "BGD"},
-        {"BARBADOS", "BRB"}, {"BELARUS", "BLR"}, {"BELGIUM", "BEL"}, {"BELGIË", "BEL"},
-        {"BELGIQUE", "BEL"}, {"BELIZE", "BLZ"}, {"BENIN", "BEN"}, {"BERMUDA", "BMU"},
-        {"BHUTAN", "BTN"}, {"BOLIVIA", "BOL"}, {"BOSNIA AND HERZEGOVINA", "BIH"},
-        {"BOTSWANA", "BWA"}, {"BRAZIL", "BRA"}, {"BRASIL", "BRA"}, {"BRUNEI", "BRN"},
-        {"BULGARIA", "BGR"}, {"BURKINA FASO", "BFA"}, {"BURUNDI", "BDI"},
-        {"CAMBODIA", "KHM"}, {"CAMEROON", "CMR"}, {"CANADA", "CAN"}, {"CAPE VERDE", "CPV"},
-        {"CABO VERDE", "CPV"}, {"CAYMAN ISLANDS", "CYM"}, {"CENTRAL AFRICAN REPUBLIC", "CAF"},
-        {"CHAD", "TCD"}, {"CHILE", "CHL"}, {"CHINA", "CHN"}, {"COLOMBIA", "COL"},
-        {"COMOROS", "COM"}, {"CONGO", "COG"}, {"REPUBLIC OF THE CONGO", "COG"},
-        {"DEMOCRATIC REPUBLIC OF THE CONGO", "COD"}, {"COSTA RICA", "CRI"},
-        {"CROATIA", "HRV"}, {"HRVATSKA", "HRV"}, {"CUBA", "CUB"}, {"CURAÇAO", "CUW"},
-        {"CURACAO", "CUW"}, {"CYPRUS", "CYP"}, {"CZECHIA", "CZE"}, {"CZECH REPUBLIC", "CZE"},
-        {"ČESKO", "CZE"}, {"DENMARK", "DNK"}, {"DANMARK", "DNK"}, {"DJIBOUTI", "DJI"},
-        {"DOMINICA", "DMA"}, {"DOMINICAN REPUBLIC", "DOM"}, {"ECUADOR", "ECU"},
-        {"EGYPT", "EGY"}, {"EL SALVADOR", "SLV"}, {"EQUATORIAL GUINEA", "GNQ"},
-        {"ERITREA", "ERI"}, {"ESTONIA", "EST"}, {"EESTI", "EST"}, {"ESWATINI", "SWZ"},
-        {"ETHIOPIA", "ETH"}, {"FAROE ISLANDS", "FRO"}, {"FIJI", "FJI"},
-        {"FINLAND", "FIN"}, {"SUOMI", "FIN"}, {"FRANCE", "FRA"}, {"FRENCH GUIANA", "GUF"},
-        {"FRENCH POLYNESIA", "PYF"}, {"GABON", "GAB"}, {"GAMBIA", "GMB"},
-        {"GEORGIA", "GEO"}, {"GERMANY", "DEU"}, {"DEUTSCHLAND", "DEU"}, {"GHANA", "GHA"},
-        {"GIBRALTAR", "GIB"}, {"GREECE", "GRC"}, {"GREENLAND", "GRL"},
-        {"KALAALLIT NUNAAT", "GRL"}, {"GRENADA", "GRD"}, {"GUADELOUPE", "GLP"},
-        {"GUAM", "GUM"}, {"GUATEMALA", "GTM"}, {"GUINEA", "GIN"}, {"GUINEA-BISSAU", "GNB"},
-        {"GUYANA", "GUY"}, {"HAITI", "HTI"}, {"HONDURAS", "HND"}, {"HONG KONG", "HKG"},
-        {"HUNGARY", "HUN"}, {"MAGYARORSZÁG", "HUN"}, {"ICELAND", "ISL"}, {"ÍSLAND", "ISL"},
-        {"INDIA", "IND"}, {"INDONESIA", "IDN"}, {"IRAN", "IRN"}, {"IRAQ", "IRQ"},
-        {"IRELAND", "IRL"}, {"ISRAEL", "ISR"}, {"ITALY", "ITA"}, {"ITALIA", "ITA"},
-        {"IVORY COAST", "CIV"}, {"CÔTE D'IVOIRE", "CIV"}, {"JAMAICA", "JAM"},
-        {"JAPAN", "JPN"}, {"JORDAN", "JOR"}, {"KAZAKHSTAN", "KAZ"}, {"KENYA", "KEN"},
-        {"KOSOVO", "XKX"}, {"KUWAIT", "KWT"}, {"KYRGYZSTAN", "KGZ"}, {"LAOS", "LAO"},
-        {"LATVIA", "LVA"}, {"LATVIJA", "LVA"}, {"LEBANON", "LBN"}, {"LESOTHO", "LSO"},
-        {"LIBERIA", "LBR"}, {"LIBYA", "LBY"}, {"LIECHTENSTEIN", "LIE"},
-        {"LITHUANIA", "LTU"}, {"LIETUVA", "LTU"}, {"LUXEMBOURG", "LUX"}, {"MACAU", "MAC"},
-        {"MACAO", "MAC"}, {"MADAGASCAR", "MDG"}, {"MALAWI", "MWI"}, {"MALAYSIA", "MYS"},
-        {"MALDIVES", "MDV"}, {"MALI", "MLI"}, {"MALTA", "MLT"}, {"MARTINIQUE", "MTQ"},
-        {"MAURITANIA", "MRT"}, {"MAURITIUS", "MUS"}, {"MEXICO", "MEX"}, {"MÉXICO", "MEX"},
-        {"MOLDOVA", "MDA"}, {"MONACO", "MCO"}, {"MONGOLIA", "MNG"}, {"MONTENEGRO", "MNE"},
-        {"MOROCCO", "MAR"}, {"MOZAMBIQUE", "MOZ"}, {"MYANMAR", "MMR"}, {"BURMA", "MMR"},
-        {"NAMIBIA", "NAM"}, {"NEPAL", "NPL"}, {"NETHERLANDS", "NLD"},
-        {"THE NETHERLANDS", "NLD"}, {"NEDERLAND", "NLD"}, {"HOLLAND", "NLD"},
-        {"NEW CALEDONIA", "NCL"}, {"NEW ZEALAND", "NZL"}, {"NICARAGUA", "NIC"},
-        {"NIGER", "NER"}, {"NIGERIA", "NGA"}, {"NORTH KOREA", "PRK"},
-        {"NORTH MACEDONIA", "MKD"}, {"NORWAY", "NOR"}, {"NORGE", "NOR"}, {"OMAN", "OMN"},
-        {"PAKISTAN", "PAK"}, {"PALESTINE", "PSE"}, {"PANAMA", "PAN"},
-        {"PAPUA NEW GUINEA", "PNG"}, {"PARAGUAY", "PRY"}, {"PERU", "PER"}, {"PERÚ", "PER"},
-        {"PHILIPPINES", "PHL"}, {"THE PHILIPPINES", "PHL"}, {"POLAND", "POL"},
-        {"POLSKA", "POL"}, {"PORTUGAL", "PRT"}, {"PUERTO RICO", "PRI"}, {"QATAR", "QAT"},
-        {"ROMANIA", "ROU"}, {"ROMÂNIA", "ROU"}, {"RUSSIA", "RUS"},
-        {"RUSSIAN FEDERATION", "RUS"}, {"RWANDA", "RWA"}, {"RÉUNION", "REU"},
-        {"REUNION", "REU"}, {"SAINT LUCIA", "LCA"}, {"SAMOA", "WSM"},
-        {"SAN MARINO", "SMR"}, {"SAUDI ARABIA", "SAU"}, {"SENEGAL", "SEN"},
-        {"SERBIA", "SRB"}, {"SEYCHELLES", "SYC"}, {"SIERRA LEONE", "SLE"},
-        {"SINGAPORE", "SGP"}, {"SLOVAKIA", "SVK"}, {"SLOVENSKO", "SVK"},
-        {"SLOVENIA", "SVN"}, {"SLOVENIJA", "SVN"}, {"SOLOMON ISLANDS", "SLB"},
-        {"SOMALIA", "SOM"}, {"SOUTH AFRICA", "ZAF"}, {"SOUTH KOREA", "KOR"},
-        {"REPUBLIC OF KOREA", "KOR"}, {"SOUTH SUDAN", "SSD"}, {"SPAIN", "ESP"},
-        {"ESPAÑA", "ESP"}, {"SRI LANKA", "LKA"}, {"SUDAN", "SDN"}, {"SURINAME", "SUR"},
-        {"SWEDEN", "SWE"}, {"SVERIGE", "SWE"}, {"SWITZERLAND", "CHE"},
-        {"SCHWEIZ", "CHE"}, {"SUISSE", "CHE"}, {"SVIZZERA", "CHE"}, {"SYRIA", "SYR"},
-        {"TAIWAN", "TWN"}, {"TAJIKISTAN", "TJK"}, {"TANZANIA", "TZA"},
-        {"THAILAND", "THA"}, {"TIMOR-LESTE", "TLS"}, {"TOGO", "TGO"}, {"TONGA", "TON"},
-        {"TRINIDAD AND TOBAGO", "TTO"}, {"TUNISIA", "TUN"}, {"TURKEY", "TUR"},
-        {"TÜRKIYE", "TUR"}, {"TURKMENISTAN", "TKM"}, {"UGANDA", "UGA"}, {"UKRAINE", "UKR"},
-        {"UNITED ARAB EMIRATES", "ARE"}, {"UAE", "ARE"},
-        {"UNITED KINGDOM", "GBR"}, {"GREAT BRITAIN", "GBR"}, {"ENGLAND", "GBR"},
-        {"SCOTLAND", "GBR"}, {"WALES", "GBR"}, {"NORTHERN IRELAND", "GBR"},
-        {"UNITED STATES", "USA"}, {"UNITED STATES OF AMERICA", "USA"},
-        {"U.S.", "USA"}, {"U.S.A.", "USA"}, {"URUGUAY", "URY"}, {"UZBEKISTAN", "UZB"},
-        {"VANUATU", "VUT"}, {"VATICAN CITY", "VAT"}, {"VENEZUELA", "VEN"},
-        {"VIETNAM", "VNM"}, {"VIET NAM", "VNM"}, {"YEMEN", "YEM"}, {"ZAMBIA", "ZMB"},
-        {"ZIMBABWE", "ZWE"},
-    };
-
-    if (auto it = kCountryMap.find(upper); it != kCountryMap.end()) {
-        return std::string(it->second);
+    auto it = std::lower_bound(
+        detail::kIsoCountries.begin(), detail::kIsoCountries.end(), upper,
+        [](const detail::IsoEntry& e, std::string_view key) { return e.key < key; });
+    if (it != detail::kIsoCountries.end() && it->key == upper) {
+        return std::string(it->val);
     }
     return upper;
+}
+
+std::string RoutingSemantics::normalize_state_code(const std::string& raw, const std::string& country_iso) {
+    std::string trimmed;
+    {
+        std::size_t s = 0;
+        while (s < raw.size() && std::isspace(static_cast<unsigned char>(raw[s]))) ++s;
+        std::size_t e = raw.size();
+        while (e > s && std::isspace(static_cast<unsigned char>(raw[e - 1]))) --e;
+        trimmed = raw.substr(s, e - s);
+    }
+    if (trimmed.empty()) return "";
+
+    std::string up = trim_upper(trimmed);
+    std::string inferred_country = trim_upper(country_iso);
+    if (up.size() >= 5 && up[2] == '-' &&
+        std::isalpha(static_cast<unsigned char>(up[0])) &&
+        std::isalpha(static_cast<unsigned char>(up[1]))) {
+        std::string pfx = up.substr(0, 2);
+        if (pfx == "US" || pfx == "CA" || pfx == "AU") {
+            if (inferred_country.empty()) inferred_country = normalize_country_code(pfx);
+            up = up.substr(3);
+            if (trimmed.size() > 3 && trimmed[2] == '-') trimmed = trimmed.substr(3);
+        }
+    }
+
+    std::string no_dots;
+    no_dots.reserve(up.size());
+    for (char c : up) {
+        if (c != '.') no_dots.push_back(c);
+    }
+
+    auto lookup_subdiv = [&](std::string_view c_iso) -> std::string {
+        auto it = std::lower_bound(
+            detail::kIsoSubdivisions.begin(), detail::kIsoSubdivisions.end(),
+            std::make_pair(c_iso, std::string_view(no_dots)),
+            [](const detail::IsoSubdivEntry& e, const std::pair<std::string_view, std::string_view>& target) {
+                return e.country != target.first ? e.country < target.first : e.key < target.second;
+            });
+        if (it != detail::kIsoSubdivisions.end() && it->country == c_iso && it->key == no_dots) {
+            return std::string(it->val);
+        }
+        return {};
+    };
+
+    if (!inferred_country.empty()) {
+        std::string norm_c = normalize_country_code(inferred_country);
+        if (std::string hit = lookup_subdiv(norm_c); !hit.empty()) return hit;
+    } else {
+        for (std::string_view c_iso : {"USA", "CAN", "AUS"}) {
+            if (std::string hit = lookup_subdiv(c_iso); !hit.empty()) return hit;
+        }
+    }
+
+    if (no_dots.size() <= 3 &&
+        std::all_of(no_dots.begin(), no_dots.end(), [](unsigned char c) { return std::isalpha(c); })) {
+        return no_dots;
+    }
+    return trimmed;
+}
+
+std::string RoutingSemantics::abbreviate_street_name(const std::string& raw) {
+    static const std::unordered_map<std::string_view, std::string_view> kDirs = {
+        {"NORTH", "N"}, {"SOUTH", "S"}, {"EAST", "E"}, {"WEST", "W"},
+        {"NORTHEAST", "NE"}, {"NORTHWEST", "NW"}, {"SOUTHEAST", "SE"}, {"SOUTHWEST", "SW"},
+    };
+    static const std::unordered_map<std::string_view, std::string_view> kSuffixes = {
+        {"STREET", "St"}, {"ROAD", "Rd"}, {"AVENUE", "Ave"}, {"BOULEVARD", "Blvd"},
+        {"DRIVE", "Dr"}, {"LANE", "Ln"}, {"COURT", "Ct"}, {"CIRCLE", "Cir"},
+        {"PLACE", "Pl"}, {"PARKWAY", "Pkwy"}, {"HIGHWAY", "Hwy"}, {"TRAIL", "Trl"},
+        {"TERRACE", "Ter"}, {"TURNPIKE", "Tpke"}, {"EXPRESSWAY", "Expy"}, {"FREEWAY", "Fwy"},
+        {"SQUARE", "Sq"}, {"ALLEY", "Aly"}, {"BYPASS", "Byp"}, {"CAUSEWAY", "Cswy"},
+        {"CROSSING", "Xing"}, {"CRESCENT", "Cres"}, {"EXTENSION", "Ext"}, {"HEIGHTS", "Hts"},
+        {"JUNCTION", "Jct"}, {"LOOP", "Loop"}, {"PIKE", "Pike"}, {"WAY", "Way"},
+    };
+
+    // Collapse spaces while preserving original case of non-abbreviated tokens
+    std::vector<std::string> tokens;
+    std::size_t i = 0;
+    while (i < raw.size()) {
+        while (i < raw.size() && std::isspace(static_cast<unsigned char>(raw[i]))) ++i;
+        if (i >= raw.size()) break;
+        std::size_t j = i;
+        while (j < raw.size() && !std::isspace(static_cast<unsigned char>(raw[j]))) ++j;
+        tokens.emplace_back(raw.substr(i, j - i));
+        i = j;
+    }
+    if (tokens.size() < 2) {
+        return tokens.empty() ? std::string() : tokens[0];
+    }
+
+    auto upper_alpha = [](std::string_view sv) {
+        std::string out;
+        out.reserve(sv.size());
+        for (char c : sv) {
+            if (c != '.' && c != ',') out.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(c))));
+        }
+        return out;
+    };
+
+    // Trailing directional (only when >= 3 tokens, e.g. "Main Street South" -> "Main St S")
+    std::size_t suffix_idx = tokens.size() - 1;
+    if (tokens.size() >= 3) {
+        std::string last_up = upper_alpha(tokens.back());
+        if (auto it = kDirs.find(last_up); it != kDirs.end()) {
+            tokens.back() = std::string(it->second);
+            suffix_idx = tokens.size() - 2;
+        }
+    }
+
+    // Street-type suffix at suffix_idx
+    {
+        std::string suf_up = upper_alpha(tokens[suffix_idx]);
+        if (auto it = kSuffixes.find(suf_up); it != kSuffixes.end()) {
+            tokens[suffix_idx] = std::string(it->second);
+        }
+    }
+
+    // Leading directional (only when >= 3 tokens, so "North Street" -> "North St",
+    // while "South Main Street" -> "S Main St")
+    if (tokens.size() >= 3) {
+        std::string first_up = upper_alpha(tokens[0]);
+        if (auto it = kDirs.find(first_up); it != kDirs.end()) {
+            tokens[0] = std::string(it->second);
+        }
+    }
+
+    std::string out;
+    for (std::size_t k = 0; k < tokens.size(); ++k) {
+        if (k > 0) out.push_back(' ');
+        out += tokens[k];
+    }
+    return out;
 }
 
 } // namespace osm2sync

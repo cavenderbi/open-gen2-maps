@@ -347,4 +347,14 @@ TEST(AcTest, SpatialAddressSnappingMismatchedCityOrStreet) {
     fs::remove_all(work_dir);
 }
 
+TEST(AcTest, AbbreviateStreetNames) {
+    EXPECT_EQ(osm2sync::RoutingSemantics::abbreviate_street_name("South Main Street"), "S Main St");
+    EXPECT_EQ(osm2sync::RoutingSemantics::abbreviate_street_name("North Central Avenue"), "N Central Ave");
+    EXPECT_EQ(osm2sync::RoutingSemantics::abbreviate_street_name("Wilkinson Boulevard"), "Wilkinson Blvd");
+    EXPECT_EQ(osm2sync::RoutingSemantics::abbreviate_street_name("Catawba Street"), "Catawba St");
+    EXPECT_EQ(osm2sync::RoutingSemantics::abbreviate_street_name("North Street"), "North St");
+    EXPECT_EQ(osm2sync::RoutingSemantics::abbreviate_street_name("Main Street West"), "Main St W");
+    EXPECT_EQ(osm2sync::RoutingSemantics::abbreviate_street_name("North"), "North");
+}
+
 } // namespace
