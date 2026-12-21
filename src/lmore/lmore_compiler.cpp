@@ -1584,14 +1584,15 @@ std::vector<CellBucket> build_balanced_cells(
     std::vector<int> node_indices,
     std::vector<int>* nonbase_owned_counts,
     const EdgeCache& edge_cache,
-    bool is_base) {
+    bool is_base,
+    int initial_depth = kInitialCellDepth) {
     std::size_t n = node_indices.size();
     std::vector<CellBucket> result;
     if (n == 0) return result;
     std::vector<std::uint64_t> qkeys(n);
     for (std::size_t i = 0; i < n; ++i) {
         int ni = node_indices[i];
-        QTreeCode qc = QTreeCode::encode_e5(edge_cache.nodes->lat_e5[ni], edge_cache.nodes->lon_e5[ni], kInitialCellDepth);
+        QTreeCode qc = QTreeCode::encode_e5(edge_cache.nodes->lat_e5[ni], edge_cache.nodes->lon_e5[ni], initial_depth);
         qkeys[i] = (static_cast<std::uint64_t>(qc.high) << 32) | qc.low;
     }
     sort_quad_keys(qkeys, node_indices, nonbase_owned_counts, 0, n);
@@ -3599,6 +3600,207 @@ std::uint64_t compute_level0_budget(std::int64_t max_edge_m) {
     return static_cast<std::uint64_t>(std::max<std::int64_t>(10, (max_edge_m + 99) / 100));
 }
 
+void merge_degree2_segments(
+    const std::filesystem::path& work_path,
+    std::unique_ptr<SegmentStore>& seg_store,
+    EdgeCache& edge_cache,
+    const NodeTable& node_table,
+    const std::vector<std::uint8_t>& is_restricted_via,
+    std::unordered_map<int, ViaTurnRules>& via_turn_rules,
+    std::unordered_map<std::int64_t, std::vector<int>>& way_to_edges,
+    std::unordered_map<int, std::vector<int>>& left_nums_by_seg,
+    std::unordered_map<int, std::vector<int>>& right_nums_by_seg) {
+    const int n_segs = edge_cache.seg_count;
+    const int n_nodes = node_table.count();
+    if (n_segs < 2 || n_nodes == 0) return;
+
+    std::vector<std::uint8_t> edge_locked(n_segs, 0);
+    for (const auto& [wid, eis] : way_to_edges) {
+        (void)wid;
+        for (int ei : eis) {
+            if (ei >= 0 && ei < n_segs) edge_locked[ei] = 1;
+        }
+    }
+    for (const auto& [vi, rules] : via_turn_rules) {
+        for (const auto& [fe, te] : rules.only) {
+            if (fe >= 0 && fe < n_segs) edge_locked[fe] = 1;
+            if (te >= 0 && te < n_segs) edge_locked[te] = 1;
+        }
+        for (const auto& [fe, te] : rules.forbidden) {
+            if (fe >= 0 && fe < n_segs) edge_locked[fe] = 1;
+            if (te >= 0 && te < n_segs) edge_locked[te] = 1;
+        }
+    }
+    for (const auto& [ei, nums] : left_nums_by_seg) {
+        if (!nums.empty() && ei >= 0 && ei < n_segs) edge_locked[ei] = 1;
+    }
+    for (const auto& [ei, nums] : right_nums_by_seg) {
+        if (!nums.empty() && ei >= 0 && ei < n_segs) edge_locked[ei] = 1;
+    }
+    for (const auto& [ei, ov] : edge_cache.endpoint_overrides) {
+        (void)ov;
+        if (ei >= 0 && ei < n_segs) edge_locked[ei] = 1;
+    }
+
+    std::vector<int> deg(n_nodes, 0);
+    std::vector<int> e0(n_nodes, -1);
+    std::vector<int> e1(n_nodes, -1);
+    for (int ei = 0; ei < n_segs; ++ei) {
+        int u = edge_cache.start_node_idx[ei];
+        int v = edge_cache.end_node_idx[ei];
+        if (u == v) {
+            deg[u] = 999;
+            continue;
+        }
+        if (deg[u] == 0) e0[u] = ei;
+        else if (deg[u] == 1) e1[u] = ei;
+        ++deg[u];
+        if (deg[v] == 0) e0[v] = ei;
+        else if (deg[v] == 1) e1[v] = ei;
+        ++deg[v];
+    }
+
+    bool any_cand = false;
+    for (int v = 0; v < n_nodes; ++v) {
+        if (deg[v] == 2 && !is_restricted_via[v] &&
+            e0[v] >= 0 && e1[v] >= 0 && !edge_locked[e0[v]] && !edge_locked[e1[v]]) {
+            any_cand = true;
+            break;
+        }
+    }
+    if (!any_cand) return;
+
+    auto orient_seg = [](RoadSegment& seg, std::uint8_t& df, std::int64_t expected_start_osm_id) {
+        if (seg.start_node_id == expected_start_osm_id) return;
+        std::reverse(seg.points.begin(), seg.points.end());
+        std::swap(seg.start_node_id, seg.end_node_id);
+        df = static_cast<std::uint8_t>(((df & 1u) << 1) | ((df & 2u) >> 1));
+    };
+
+    auto can_merge = [](const RoadSegment& a, std::uint8_t df_a, int len_a,
+                        const RoadSegment& b, std::uint8_t df_b, int len_b) -> bool {
+        if (df_a != df_b) return false;
+        if (len_a + len_b > 15000) return false;
+        if (a.attr_b0 != b.attr_b0 || a.attr_b1 != b.attr_b1 || a.attr_b2 != b.attr_b2) return false;
+        if (a.road_type != b.road_type || a.form_of_way != b.form_of_way ||
+            a.speed_class != b.speed_class || a.speed_limit_kph != b.speed_limit_kph) return false;
+        if (a.ref != b.ref || effective_road_name(a) != effective_road_name(b)) return false;
+        if (a.country != b.country || a.state != b.state || a.county != b.county || a.city != b.city) return false;
+        return true;
+    };
+
+    std::vector<std::uint8_t> consumed(n_segs, 0);
+    auto merged_store = std::make_unique<SegmentStore>(
+        work_path / "lmore_segments_merged.bin", static_cast<std::size_t>(n_segs));
+    EdgeCache new_ec;
+    new_ec.reserve_for_streaming(static_cast<std::size_t>(n_segs), edge_cache.nodes);
+    std::vector<int> old_to_new(n_segs, -1);
+
+    auto emit_chain_from = [&](int start_node, int first_ei) {
+        consumed[first_ei] = 1;
+        int cur_ei = first_ei;
+        int u = start_node;
+        int v = (edge_cache.start_node_idx[first_ei] == u)
+            ? edge_cache.end_node_idx[first_ei]
+            : edge_cache.start_node_idx[first_ei];
+
+        RoadSegment cur = seg_store->get(first_ei);
+        std::uint8_t cur_df = edge_cache.dir_flags[first_ei];
+        int cur_len = edge_cache.length_metres[first_ei];
+        std::uint8_t cur_b1 = edge_cache.attr_b1[first_ei];
+        std::uint8_t cur_b2 = edge_cache.attr_b2[first_ei];
+        std::int16_t cur_spd = edge_cache.max_speed_kph[first_ei];
+
+        if (!edge_locked[first_ei] && u != v) {
+            orient_seg(cur, cur_df, node_table.node_ids[u]);
+            while (deg[v] == 2 && !is_restricted_via[v] && v != u) {
+                int ej = (e0[v] == cur_ei) ? e1[v] : e0[v];
+                if (ej < 0 || consumed[ej] || edge_locked[ej]) break;
+                int w = (edge_cache.start_node_idx[ej] == v)
+                    ? edge_cache.end_node_idx[ej]
+                    : edge_cache.start_node_idx[ej];
+                if (w == u || w == v) break;
+                RoadSegment nxt = seg_store->get(ej);
+                std::uint8_t nxt_df = edge_cache.dir_flags[ej];
+                orient_seg(nxt, nxt_df, node_table.node_ids[v]);
+                int nxt_len = edge_cache.length_metres[ej];
+                if (!can_merge(cur, cur_df, cur_len, nxt, nxt_df, nxt_len)) break;
+
+                if (nxt.points.size() > 1) {
+                    cur.points.insert(cur.points.end(), nxt.points.begin() + 1, nxt.points.end());
+                }
+                cur.end_node_id = nxt.end_node_id;
+                cur.flags = (cur_df == 3) ? 0u : 1u;
+                cur_len += nxt_len;
+                consumed[ej] = 1;
+                cur_ei = ej;
+                v = w;
+            }
+        }
+
+        int out_s = (cur.start_node_id == node_table.node_ids[u]) ? u : v;
+        int out_e = (out_s == u) ? v : u;
+        int new_ei = merged_store->append(cur);
+        if (cur_ei == first_ei) {
+            old_to_new[first_ei] = new_ei;
+        }
+        new_ec.push_edge(out_s, out_e, cur_len, cur_b1, cur_b2, cur_df, cur_spd);
+        auto ov_it = edge_cache.endpoint_overrides.find(first_ei);
+        if (cur_ei == first_ei && ov_it != edge_cache.endpoint_overrides.end()) {
+            new_ec.endpoint_overrides[new_ei] = ov_it->second;
+        }
+    };
+
+    for (int ei = 0; ei < n_segs; ++ei) {
+        if (consumed[ei]) continue;
+        int s = edge_cache.start_node_idx[ei];
+        int e = edge_cache.end_node_idx[ei];
+        if (edge_locked[ei] || deg[s] != 2 || is_restricted_via[s]) {
+            emit_chain_from(s, ei);
+        } else if (deg[e] != 2 || is_restricted_via[e]) {
+            emit_chain_from(e, ei);
+        }
+    }
+    for (int ei = 0; ei < n_segs; ++ei) {
+        if (!consumed[ei]) {
+            emit_chain_from(edge_cache.start_node_idx[ei], ei);
+        }
+    }
+
+    if (new_ec.seg_count == n_segs) return;
+
+    merged_store->finish_writes();
+    seg_store = std::move(merged_store);
+    edge_cache = std::move(new_ec);
+
+    for (auto& [wid, eis] : way_to_edges) {
+        for (int& ei : eis) {
+            if (ei >= 0 && ei < n_segs && old_to_new[ei] >= 0) ei = old_to_new[ei];
+        }
+    }
+    for (auto& [vi, rules] : via_turn_rules) {
+        for (auto& [fe, te] : rules.only) {
+            if (fe >= 0 && fe < n_segs && old_to_new[fe] >= 0) fe = old_to_new[fe];
+            if (te >= 0 && te < n_segs && old_to_new[te] >= 0) te = old_to_new[te];
+        }
+        for (auto& [fe, te] : rules.forbidden) {
+            if (fe >= 0 && fe < n_segs && old_to_new[fe] >= 0) fe = old_to_new[fe];
+            if (te >= 0 && te < n_segs && old_to_new[te] >= 0) te = old_to_new[te];
+        }
+    }
+    auto remap_nums = [&](std::unordered_map<int, std::vector<int>>& m) {
+        std::unordered_map<int, std::vector<int>> out;
+        out.reserve(m.size());
+        for (auto& [ei, vec] : m) {
+            int nei = (ei >= 0 && ei < n_segs && old_to_new[ei] >= 0) ? old_to_new[ei] : ei;
+            out.emplace(nei, std::move(vec));
+        }
+        m = std::move(out);
+    };
+    remap_nums(left_nums_by_seg);
+    remap_nums(right_nums_by_seg);
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -3640,7 +3842,8 @@ LmoreCompiler::Result LmoreCompiler::build_to_directory(
     int num_buckets = std::max(1, osm_data.summary.num_buckets);
     std::size_t est_segs = osm_data.summary.road_segments > 0
         ? static_cast<std::size_t>(osm_data.summary.road_segments) : 0;
-    SegmentStore seg_store(work_path / "lmore_segments.bin", est_segs);
+    std::unique_ptr<SegmentStore> seg_store =
+        std::make_unique<SegmentStore>(work_path / "lmore_segments.bin", est_segs);
     NodeTable node_table(std::min<std::size_t>(est_segs + 16, 1u << 20));
     EdgeCache edge_cache;
     edge_cache.reserve_for_streaming(est_segs, &node_table);
@@ -3661,7 +3864,7 @@ LmoreCompiler::Result LmoreCompiler::build_to_directory(
         }
         if (bucket_roads.empty()) continue;
 
-        int base_ei = seg_store.count();
+        int base_ei = seg_store->count();
 
         std::vector<AddressPoint> bucket_addrs;
         std::string apath = osm_data.addr_bucket_path(b);
@@ -3749,7 +3952,7 @@ LmoreCompiler::Result LmoreCompiler::build_to_directory(
             if (b2 == 0) {
                 b2 = static_cast<std::uint8_t>((seg.road_type & 0x0Fu) | ((seg.form_of_way & 0x0Fu) << 4));
             }
-            int ei = seg_store.append(seg);
+            int ei = seg_store->append(seg);
             edge_cache.push_edge(
                 s_idx, e_idx, compute_segment_length_m(seg.points), b1, b2,
                 dir_flags_from_segment(seg.flags),
@@ -3764,9 +3967,9 @@ LmoreCompiler::Result LmoreCompiler::build_to_directory(
             }
         }
     }
-    seg_store.finish_writes();
+    seg_store->finish_writes();
 
-    const int seg_count = seg_store.count();
+    const int seg_count = seg_store->count();
     if (seg_count == 0) {
         throw std::runtime_error("Cannot build Lmore dataset with 0 road segments");
     }
@@ -3809,6 +4012,9 @@ LmoreCompiler::Result LmoreCompiler::build_to_directory(
         }
     }
     node_table.drop_lookup_index();
+    merge_degree2_segments(
+        work_path, seg_store, edge_cache, node_table, is_restricted_via,
+        via_turn_rules, way_to_edges, left_nums_by_seg, right_nums_by_seg);
     edge_cache.build_adjacency_csr();
 
     // 5-level CH contraction
@@ -3939,9 +4145,15 @@ LmoreCompiler::Result LmoreCompiler::build_to_directory(
         }
     }
 
-    // Partition base nodes
-    std::vector<int> all_base_nodes(node_table.count());
-    for (int ni = 0; ni < node_table.count(); ++ni) all_base_nodes[ni] = ni;
+    // Partition base nodes (skip nodes orphaned by degree-2 merging)
+    std::vector<int> all_base_nodes;
+    all_base_nodes.reserve(node_table.count());
+    for (int ni = 0; ni < node_table.count(); ++ni) {
+        if (edge_cache.owned_count(ni) > 0 ||
+            edge_cache.node_in_head[ni + 1] > edge_cache.node_in_head[ni]) {
+            all_base_nodes.push_back(ni);
+        }
+    }
     std::vector<CellBucket> base_cells = build_balanced_cells(std::move(all_base_nodes), nullptr, edge_cache, true);
 
     std::vector<int> base_node_rec_idx(node_table.count(), 0);
@@ -3971,7 +4183,8 @@ LmoreCompiler::Result LmoreCompiler::build_to_directory(
             f_nodes[i] = fplans[i].node_idx;
             f_ecounts[i] = static_cast<int>(fplans[i].owned.size());
         }
-        family_cells[f] = build_balanced_cells(std::move(f_nodes), &f_ecounts, edge_cache, false);
+        int init_depth = std::max(4, kInitialCellDepth - 2 * f);
+        family_cells[f] = build_balanced_cells(std::move(f_nodes), &f_ecounts, edge_cache, false, init_depth);
         std::vector<std::uint8_t> is_next(node_table.count(), 0);
         if (f < ch_plan.max_family) {
             for (const auto& np : ch_plan.node_plans[f + 1]) is_next[np.node_idx] = 1;
@@ -4048,12 +4261,12 @@ LmoreCompiler::Result LmoreCompiler::build_to_directory(
         std::unordered_map<int, RoadSegment> cell_segs;
         cell_segs.reserve(cell_owned_edges.size() + (extra_ptr ? extra_ptr->size() : 0));
         for (int ei : cell_owned_edges) {
-            cell_segs.emplace(ei, seg_store.get(ei));
+            cell_segs.emplace(ei, seg_store->get(ei));
         }
         if (extra_ptr != nullptr) {
             for (int bei : *extra_ptr) {
                 if (cell_segs.find(bei) == cell_segs.end()) {
-                    cell_segs.emplace(bei, seg_store.get(bei));
+                    cell_segs.emplace(bei, seg_store->get(bei));
                 }
             }
         }
@@ -4191,7 +4404,7 @@ LmoreCompiler::Result LmoreCompiler::build_to_directory(
         std::vector<FixedPoint> pts;
         std::int64_t expected_prev = node_table.node_ids[fwd ? e.start_node_idx : e.end_node_idx];
         for_each_base_edge(ch_plan.all_edges, edge_vec_idx, fwd, [&](int bei) {
-            RoadSegment seg = seg_store.get(bei);
+            RoadSegment seg = seg_store->get(bei);
             if (seg.start_node_id != expected_prev) {
                 for (auto it = seg.points.rbegin(); it != seg.points.rend(); ++it) {
                     if (pts.empty() || pts.back().lat_e5 != it->lat_e5 || pts.back().lon_e5 != it->lon_e5) {
@@ -4216,14 +4429,14 @@ LmoreCompiler::Result LmoreCompiler::build_to_directory(
         int first_bei = first_or_last_base_edge(ch_plan.all_edges, edge_vec_idx, fwd, true);
         int last_bei = first_or_last_base_edge(ch_plan.all_edges, edge_vec_idx, fwd, false);
         std::int64_t exp_start = node_table.node_ids[fwd ? e.start_node_idx : e.end_node_idx];
-        RoadSegment fseg = seg_store.get(first_bei);
+        RoadSegment fseg = seg_store->get(first_bei);
         const auto& fpts = fseg.points;
         bool first_fwd = (fseg.start_node_id == exp_start);
         if (fpts.size() >= 2) {
             FixedPoint a0 = first_fwd ? fpts.front() : fpts.back();
             FixedPoint a1 = first_fwd ? fpts[1] : fpts[fpts.size() - 2];
             if (a0.lat_e5 != a1.lat_e5 || a0.lon_e5 != a1.lon_e5) {
-                RoadSegment lseg = (last_bei == first_bei) ? fseg : seg_store.get(last_bei);
+                RoadSegment lseg = (last_bei == first_bei) ? fseg : seg_store->get(last_bei);
                 const auto& lpts = lseg.points;
                 if (lpts.size() >= 2) {
                     std::int64_t exp_end = node_table.node_ids[fwd ? e.end_node_idx : e.start_node_idx];
