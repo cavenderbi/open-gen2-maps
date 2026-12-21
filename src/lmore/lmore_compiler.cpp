@@ -450,8 +450,9 @@ std::string effective_road_name(const RoadSegment& s) {
     std::string nm = trim_copy(s.name);
     std::string fmt_ref = format_ref_for_display(s.ref);
     if (nm.empty()) return fmt_ref;
-    if (!fmt_ref.empty() && s.road_type <= 1 && s.form_of_way != 3) {
-        // Check if any number in fmt_ref appears as a standalone number in nm
+    if (s.road_type == 0 && !fmt_ref.empty() && s.form_of_way != 3) {
+        // On motorways, prefer the route ref (e.g. "I-85") over ceremonial/bridge
+        // names unless the name already contains the route number (e.g. "I-85 North").
         std::size_t k = 0;
         while (k < fmt_ref.size()) {
             if (std::isdigit(static_cast<unsigned char>(fmt_ref[k]))) {
@@ -472,7 +473,7 @@ std::string effective_road_name(const RoadSegment& s) {
                 ++k;
             }
         }
-        return fmt_ref + " (" + nm + ")";
+        return fmt_ref;
     }
     return nm;
 }
@@ -3034,6 +3035,7 @@ public:
         put_bytes(&seg.attr_b0, sizeof(seg.attr_b0));
         put_bytes(&seg.attr_b1, sizeof(seg.attr_b1));
         put_bytes(&seg.attr_b2, sizeof(seg.attr_b2));
+        put_bytes(&seg.road_type, sizeof(seg.road_type));
         put_bytes(&seg.form_of_way, sizeof(seg.form_of_way));
         put_bytes(&seg.flags, sizeof(seg.flags));
         put_str(seg.name);
@@ -3102,6 +3104,7 @@ public:
         get_bytes(&seg.attr_b0, sizeof(seg.attr_b0));
         get_bytes(&seg.attr_b1, sizeof(seg.attr_b1));
         get_bytes(&seg.attr_b2, sizeof(seg.attr_b2));
+        get_bytes(&seg.road_type, sizeof(seg.road_type));
         get_bytes(&seg.form_of_way, sizeof(seg.form_of_way));
         get_bytes(&seg.flags, sizeof(seg.flags));
         get_str(seg.name);
