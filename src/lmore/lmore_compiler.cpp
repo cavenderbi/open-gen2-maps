@@ -3382,12 +3382,23 @@ std::vector<std::uint8_t> build_cell_attribute_record(
     return zlib_compress_buf(rec.data(), rec.size());
 }
 
+struct NonbaseShapeRef {
+    int owner_cell_id = 0;
+    int local_ord = 0;
+    int own_idx = 0;
+    int bei = 0;
+    bool traverse_forward = true;
+};
+
 std::vector<std::uint8_t> build_cell_shapes_points_record(
     const CellBucket& cell,
     const std::vector<int>& cell_owned_edges,
     const std::vector<int>& edge_attr_frame_offsets,
     const std::unordered_map<int, RoadSegment>& segments,
-    const EdgeCache& edge_cache) {
+    const EdgeCache& edge_cache,
+    const std::vector<NonbaseShapeRef>* nonbase_refs = nullptr,
+    const std::vector<int>* base_edge_attr_prefix = nullptr,
+    const std::unordered_map<std::uint64_t, int>* cross_cell_attr_prefix = nullptr) {
     std::unordered_map<std::uint64_t, int> pool_idx_map;
     std::vector<std::pair<std::int32_t, std::int32_t>> pool_dxdy;
     pool_dxdy.reserve(cell.node_indices.size() + cell_owned_edges.size());
@@ -3422,6 +3433,24 @@ std::vector<std::uint8_t> build_cell_shapes_points_record(
         pool_dxdy.emplace_back(0, 0);
     }
 
+    int base_pool_count = static_cast<int>(pool_dxdy.size());
+    int vec1_count = base_pool_count >= 256 ? 256 : base_pool_count;
+    std::vector<int> nb_v2_idx;
+    if (nonbase_refs != nullptr && !nonbase_refs->empty()) {
+        nb_v2_idx.resize(nonbase_refs->size(), -1);
+        for (std::size_t ni = 0; ni < nonbase_refs->size(); ++ni) {
+            const auto& nr = (*nonbase_refs)[ni];
+            auto pts = edge_cache.oriented_points(nr.bei, segments.at(nr.bei).points);
+            if (!nr.traverse_forward) std::reverse(pts.begin(), pts.end());
+            FixedPoint p0 = pts.front();
+            if (p0.lat_e5 < cell.min_lat_e5 || p0.lon_e5 < cell.min_lon_e5) continue;
+            int v2 = static_cast<int>(pool_dxdy.size()) - vec1_count;
+            if (v2 >= 512) continue;
+            nb_v2_idx[ni] = v2;
+            pool_dxdy.emplace_back(p0.lat_e5 - cell.min_lat_e5, p0.lon_e5 - cell.min_lon_e5);
+        }
+    }
+
     std::vector<std::uint8_t> pairs_out;
     for (const auto& d : pool_dxdy) {
         write_bigend128_u_vec(pairs_out, static_cast<std::uint64_t>(std::max(0, d.first)));
@@ -3430,7 +3459,7 @@ std::vector<std::uint8_t> build_cell_shapes_points_record(
 
     std::vector<std::uint8_t> out;
     int pool_count = static_cast<int>(pool_dxdy.size());
-    int flag_byte = pool_count >= 256 ? 0 : pool_count;
+    int flag_byte = (pool_count >= 256 && base_pool_count >= 256) ? 0 : vec1_count;
     write_bigend128_u_vec(out, static_cast<std::uint64_t>(pool_count));
     out.push_back(static_cast<std::uint8_t>(flag_byte));
     write_bigend128_u_vec(out, pairs_out.size());
@@ -3484,6 +3513,43 @@ std::vector<std::uint8_t> build_cell_shapes_points_record(
                 }
             }
             ++k;
+        }
+    }
+    if (nonbase_refs != nullptr && base_edge_attr_prefix != nullptr && cross_cell_attr_prefix != nullptr) {
+        for (std::size_t ni = 0; ni < nonbase_refs->size(); ++ni) {
+            int v2 = nb_v2_idx[ni];
+            if (v2 < 0) continue;
+            const auto& nr = (*nonbase_refs)[ni];
+            auto pts = edge_cache.oriented_points(nr.bei, segments.at(nr.bei).points);
+            if (!nr.traverse_forward) std::reverse(pts.begin(), pts.end());
+            if (pts.size() < 2) continue;
+
+            int attr_prefix = 0;
+            {
+                auto it = cross_cell_attr_prefix->find((static_cast<std::uint64_t>(cell.record_idx) << 32) | static_cast<std::uint32_t>(nr.bei));
+                attr_prefix = (it != cross_cell_attr_prefix->end()) ? it->second : (*base_edge_attr_prefix)[nr.bei];
+            }
+
+            out.push_back(static_cast<std::uint8_t>(0x0Cu | (v2 >= 256 ? 0x40u : 0x00u)));
+            if (nr.own_idx >= 0x7F) {
+                out.push_back(0xFFu);
+                out.push_back(static_cast<std::uint8_t>(nr.own_idx & 0xFF));
+            } else {
+                out.push_back(static_cast<std::uint8_t>(0x80u | (nr.own_idx & 0x7F)));
+            }
+            out.push_back(static_cast<std::uint8_t>(nr.local_ord & 0xFF));
+            write_bigend128_u_vec(out, static_cast<std::uint64_t>(attr_prefix));
+            write_bigend128_s_vec(out, static_cast<std::int64_t>(nr.owner_cell_id) - static_cast<std::int64_t>(cell.record_idx));
+            write_bigend128_s_vec(out, 0);
+            write_bigend128_u_vec(out, 0);
+            out.push_back(static_cast<std::uint8_t>(v2 & 0xFF));
+            write_bigend128_u_vec(out, static_cast<std::uint64_t>(pts.size() - 2));
+            FixedPoint prev = pts.front();
+            for (std::size_t i = 1; i < pts.size(); ++i) {
+                write_bigend128_s_vec(out, pts[i].lat_e5 - prev.lat_e5);
+                write_bigend128_s_vec(out, pts[i].lon_e5 - prev.lon_e5);
+                prev = pts[i];
+            }
         }
     }
     return out;
@@ -3940,13 +4006,17 @@ LmoreCompiler::Result LmoreCompiler::build_to_directory(
     std::vector<int> base_edge_attr_prefix(seg_count, 0);
     std::unordered_map<std::uint64_t, int> cross_cell_attr_prefix;
     std::vector<std::vector<int>> extra_attr_edges_by_cell(base_cells.size());
+    std::vector<std::vector<NonbaseShapeRef>> nonbase_shapes_by_cell(base_cells.size());
 
     for (int f = 1; f <= ch_plan.max_family; ++f) {
         for (const auto& np : ch_plan.node_plans[f]) {
             int owner_base_cell = base_node_rec_idx[np.node_idx];
-            for (const auto& oe : np.owned) {
+            for (std::size_t oi = 0; oi < np.owned.size(); ++oi) {
+                const auto& oe = np.owned[oi];
                 if (oe.edge_level != 0) continue;
                 int bei = ch_plan.all_edges[oe.edge_vec_idx].base_edge_idx;
+                nonbase_shapes_by_cell[owner_base_cell].push_back(
+                    {np.record_idx, np.local_ord, static_cast<int>(oi), bei, oe.traverse_forward});
                 if (base_node_rec_idx[edge_cache.start_node_idx[bei]] != owner_base_cell) {
                     auto& vec = extra_attr_edges_by_cell[owner_base_cell];
                     if (std::find(vec.begin(), vec.end(), bei) == vec.end()) {
@@ -3991,8 +4061,10 @@ LmoreCompiler::Result LmoreCompiler::build_to_directory(
         std::uint64_t attr_off = shapes_attr_out.position();
         shapes_attr_out.write_vec(attr_zlib);
 
+        const auto* nb_ptr = nonbase_shapes_by_cell[cell.record_idx].empty() ? nullptr : &nonbase_shapes_by_cell[cell.record_idx];
         auto shapes_rec = build_cell_shapes_points_record(
-            cell, cell_owned_edges, edge_attr_frame_offsets, cell_segs, edge_cache);
+            cell, cell_owned_edges, edge_attr_frame_offsets, cell_segs, edge_cache,
+            nb_ptr, &base_edge_attr_prefix, &cross_cell_attr_prefix);
         std::uint64_t shapes_off = shapes_pts_out.position();
         shapes_pts_out.write_vec(shapes_rec);
 
