@@ -1191,6 +1191,227 @@ std::string format_bucket_file(const std::string& work_dir, const char* prefix, 
     return (std::filesystem::path(work_dir) / (std::string(prefix) + buf)).string();
 }
 
+std::uint64_t hash_addr_key(const AddressPoint& ap) {
+    std::uint64_t h = 14695981039346656037ULL;
+    auto mix = [&](std::uint64_t v) {
+        h ^= v;
+        h *= 1099511628211ULL;
+    };
+    for (char c : ap.street) {
+        mix(static_cast<unsigned char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    mix(0xff);
+    for (char c : ap.house_number) {
+        mix(static_cast<unsigned char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    mix(static_cast<std::uint64_t>(static_cast<std::int64_t>(ap.lat_e5 / 50)));
+    mix(static_cast<std::uint64_t>(static_cast<std::int64_t>(ap.lon_e5 / 50)));
+    return h;
+}
+
+std::size_t ingest_openaddresses_with_spiller(
+    const CompileConfig& cfg,
+    OsmDatasetSummary& summary,
+    const AdminSpatialIndex& admin_index,
+    std::unordered_set<std::uint64_t>& seen_addrs,
+    TileSpillWriter& addr_spiller) {
+    if (cfg.address_files.empty()) return 0;
+
+    auto parse_csv_line = [](const std::string& line) -> std::vector<std::string> {
+        std::vector<std::string> fields;
+        std::string cur;
+        bool in_quotes = false;
+        for (std::size_t i = 0; i < line.size(); ++i) {
+            char c = line[i];
+            if (in_quotes) {
+                if (c == '"') {
+                    if (i + 1 < line.size() && line[i + 1] == '"') {
+                        cur.push_back('"');
+                        ++i;
+                    } else {
+                        in_quotes = false;
+                    }
+                } else {
+                    cur.push_back(c);
+                }
+            } else {
+                if (c == '"') {
+                    in_quotes = true;
+                } else if (c == ',') {
+                    fields.push_back(std::move(cur));
+                    cur.clear();
+                } else if (c != '\r') {
+                    cur.push_back(c);
+                }
+            }
+        }
+        fields.push_back(std::move(cur));
+        return fields;
+    };
+
+    auto to_lower_ascii = [](std::string s) {
+        for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return s;
+    };
+
+    const bool has_bbox = (summary.min_lat_e5 <= summary.max_lat_e5 &&
+                           summary.min_lon_e5 <= summary.max_lon_e5);
+    std::int64_t next_oa_id = -(1LL << 60);
+    std::size_t added = 0;
+
+    auto emit_oa_record = [&](double lat, double lon,
+                              const std::string& raw_num, const std::string& raw_street,
+                              const std::string& raw_city, const std::string& raw_state,
+                              const std::string& raw_postcode, const std::string& raw_country) {
+        if (lat < -90.0 || lat > 90.0 || lon < -180.0 || lon > 180.0) return;
+        if (lat == 0.0 && lon == 0.0) return;
+        std::int32_t lat_e5 = static_cast<std::int32_t>(std::llround(lat * 100000.0));
+        std::int32_t lon_e5 = static_cast<std::int32_t>(std::llround(lon * 100000.0));
+        if (has_bbox) {
+            if (lat_e5 < summary.min_lat_e5 || lat_e5 > summary.max_lat_e5 ||
+                lon_e5 < summary.min_lon_e5 || lon_e5 > summary.max_lon_e5) {
+                return;
+            }
+        }
+        int num = parse_house_number(raw_num);
+        std::string street = RoutingSemantics::abbreviate_street_name(raw_street);
+        if (num <= 0 || street.empty()) return;
+
+        AddressPoint oa;
+        oa.osm_id = next_oa_id--;
+        oa.lat_e5 = lat_e5;
+        oa.lon_e5 = lon_e5;
+        oa.house_number = std::to_string(num);
+        oa.street = std::move(street);
+
+        std::uint64_t k = hash_addr_key(oa);
+        if (!seen_addrs.insert(k).second) return;
+
+        oa.city = collapse_spaces(raw_city);
+        oa.state = trim_str(raw_state);
+        std::string ctry = RoutingSemantics::normalize_country_code(raw_country);
+        if (ctry.empty()) ctry = RoutingSemantics::normalize_country_code(cfg.default_country);
+        oa.country = std::move(ctry);
+        oa.postcode = normalize_postcode_list(raw_postcode, oa.country);
+
+        if (oa.city.empty() || oa.state.empty()) {
+            auto adm = admin_index.lookup(oa.lat_e5, oa.lon_e5);
+            if (oa.city.empty()) oa.city = adm.city;
+            if (oa.state.empty()) oa.state = !adm.state.empty() ? adm.state : cfg.default_state;
+        }
+        if (!oa.state.empty()) {
+            oa.state = RoutingSemantics::normalize_state_code(oa.state, oa.country);
+        }
+
+        addr_spiller.write_address(QuadtreeCode::coarse_tile_id(oa.lat_e5, oa.lon_e5), oa);
+        ++summary.address_points;
+        ++added;
+    };
+
+    auto extract_json_str = [](const std::string& line, const char* key) -> std::string {
+        std::string pat = std::string("\"") + key + "\"";
+        std::size_t p = line.find(pat);
+        if (p == std::string::npos) return {};
+        p = line.find(':', p + pat.size());
+        if (p == std::string::npos) return {};
+        ++p;
+        while (p < line.size() && (line[p] == ' ' || line[p] == '\t')) ++p;
+        if (p >= line.size() || line[p] != '"') return {};
+        ++p;
+        std::string out;
+        while (p < line.size() && line[p] != '"') {
+            if (line[p] == '\\' && p + 1 < line.size()) {
+                out.push_back(line[p + 1]);
+                p += 2;
+            } else {
+                out.push_back(line[p++]);
+            }
+        }
+        return out;
+    };
+
+    auto ingest_file = [&](const std::filesystem::path& p) {
+        std::string ext = to_lower_ascii(p.extension().string());
+        std::ifstream in(p);
+        if (!in) return;
+        std::string line;
+        if (ext == ".geojson" || ext == ".geojsonl" || ext == ".ndjson") {
+            while (std::getline(in, line)) {
+                std::size_t cp = line.find("\"coordinates\"");
+                if (cp == std::string::npos) continue;
+                std::size_t lb = line.find('[', cp);
+                std::size_t rb = (lb == std::string::npos) ? std::string::npos : line.find(']', lb);
+                if (rb == std::string::npos) continue;
+                std::string coords = line.substr(lb + 1, rb - lb - 1);
+                std::size_t comma = coords.find(',');
+                if (comma == std::string::npos) continue;
+                double lon = std::strtod(coords.substr(0, comma).c_str(), nullptr);
+                double lat = std::strtod(coords.substr(comma + 1).c_str(), nullptr);
+                std::string num = extract_json_str(line, "number");
+                if (num.empty()) num = extract_json_str(line, "housenumber");
+                std::string st = extract_json_str(line, "street");
+                std::string city = extract_json_str(line, "city");
+                std::string region = extract_json_str(line, "region");
+                if (region.empty()) region = extract_json_str(line, "state");
+                std::string pc = extract_json_str(line, "postcode");
+                std::string ctry = extract_json_str(line, "country");
+                emit_oa_record(lat, lon, num, st, city, region, pc, ctry);
+            }
+            return;
+        }
+
+        if (!std::getline(in, line)) return;
+        auto hdr = parse_csv_line(line);
+        int idx_lon = -1, idx_lat = -1, idx_num = -1, idx_st = -1;
+        int idx_city = -1, idx_reg = -1, idx_pc = -1, idx_ctry = -1;
+        for (int c = 0; c < static_cast<int>(hdr.size()); ++c) {
+            std::string col = to_lower_ascii(trim_str(hdr[c]));
+            if (col == "lon" || col == "longitude") idx_lon = c;
+            else if (col == "lat" || col == "latitude") idx_lat = c;
+            else if (col == "number" || col == "housenumber") idx_num = c;
+            else if (col == "street") idx_st = c;
+            else if (col == "city") idx_city = c;
+            else if (col == "region" || col == "state") idx_reg = c;
+            else if (col == "postcode" || col == "zip") idx_pc = c;
+            else if (col == "country") idx_ctry = c;
+        }
+        if (idx_lon < 0 || idx_lat < 0 || idx_num < 0 || idx_st < 0) return;
+
+        while (std::getline(in, line)) {
+            if (line.empty()) continue;
+            auto cols = parse_csv_line(line);
+            auto col_at = [&](int idx) -> std::string {
+                return (idx >= 0 && idx < static_cast<int>(cols.size())) ? cols[idx] : std::string();
+            };
+            std::string lon_s = trim_str(col_at(idx_lon));
+            std::string lat_s = trim_str(col_at(idx_lat));
+            if (lon_s.empty() || lat_s.empty()) continue;
+            double lon = std::strtod(lon_s.c_str(), nullptr);
+            double lat = std::strtod(lat_s.c_str(), nullptr);
+            emit_oa_record(lat, lon, col_at(idx_num), col_at(idx_st),
+                           col_at(idx_city), col_at(idx_reg),
+                           col_at(idx_pc), col_at(idx_ctry));
+        }
+    };
+
+    for (const auto& raw_path : cfg.address_files) {
+        std::error_code oa_ec;
+        std::filesystem::path p(raw_path);
+        if (std::filesystem::is_directory(p, oa_ec)) {
+            for (const auto& ent : std::filesystem::recursive_directory_iterator(p, oa_ec)) {
+                if (!ent.is_regular_file(oa_ec)) continue;
+                std::string ext = to_lower_ascii(ent.path().extension().string());
+                if (ext == ".csv" || ext == ".geojson" || ext == ".geojsonl" || ext == ".ndjson") {
+                    ingest_file(ent.path());
+                }
+            }
+        } else if (std::filesystem::is_regular_file(p, oa_ec)) {
+            ingest_file(p);
+        }
+    }
+    return added;
+}
+
 } // namespace
 
 std::string OsmReader::Result::road_bucket_path(int bucket) const {
@@ -1868,6 +2089,9 @@ OsmReader::Result OsmReader::read_pbf(const CompileConfig& cfg, const RegionProf
     // Resolve admin info & spill AddressPoints and PoiRecords
     // ------------------------------------------------------------------------
     {
+        std::unordered_set<std::uint64_t> seen_addrs;
+        const bool track_seen = !cfg.address_files.empty();
+
         std::ifstream addr_in(addr_tmp_path, std::ios::binary);
         AddressPoint ap;
         while (read_pod(addr_in, ap.osm_id)) {
@@ -1885,8 +2109,15 @@ OsmReader::Result OsmReader::read_pbf(const CompileConfig& cfg, const RegionProf
             if (!ap.state.empty()) {
                 ap.state = RoutingSemantics::normalize_state_code(ap.state, ap.country);
             }
+            if (track_seen) {
+                seen_addrs.insert(hash_addr_key(ap));
+            }
             addr_spiller.write_address(QuadtreeCode::coarse_tile_id(ap.lat_e5, ap.lon_e5), ap);
             ++result.summary.address_points;
+        }
+
+        if (track_seen) {
+            ingest_openaddresses_with_spiller(cfg, result.summary, result.admin_index, seen_addrs, addr_spiller);
         }
     }
     {
@@ -2034,6 +2265,24 @@ bool OsmReader::build_bounds(
     AdminSpatialIndex idx;
     if (!idx.load_bounds_file(pbf_path)) return false;
     return idx.save_bounds_file(out_bounds_path);
+}
+
+std::size_t OsmReader::ingest_openaddresses(
+    const CompileConfig& cfg,
+    OsmDatasetSummary& summary,
+    const AdminSpatialIndex& admin_index,
+    const std::vector<AddressPoint>& seed_existing_addrs) {
+    std::filesystem::create_directories(summary.work_dir);
+    TileSpillWriter addr_spiller(summary.work_dir, "addr", summary.num_buckets);
+    std::unordered_set<std::uint64_t> seen;
+    for (const auto& ap : seed_existing_addrs) {
+        seen.insert(hash_addr_key(ap));
+        addr_spiller.write_address(QuadtreeCode::coarse_tile_id(ap.lat_e5, ap.lon_e5), ap);
+        ++summary.address_points;
+    }
+    std::size_t added = ingest_openaddresses_with_spiller(cfg, summary, admin_index, seen, addr_spiller);
+    addr_spiller.flush();
+    return added;
 }
 
 } // namespace osm2sync

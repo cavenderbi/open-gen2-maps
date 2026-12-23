@@ -25,6 +25,7 @@ void print_usage(const char* prog) {
               << "  --default-city <name>      Fallback city name (default: none)\n"
               << "  --clip <geojson>           Optional GeoJSON polygon clip file\n"
               << "  --bounds <file>            Pre-closed admin boundaries (.bounds or .osm.pbf)\n"
+              << "  --addresses <path>         Supplementary OpenAddresses CSV/GeoJSON file or directory (repeatable)\n"
               << "  --build-bounds <pbf> <out> Extract closed boundaries from .osm.pbf to .bounds\n"
               << "  --version <ver>            Card version string (default: OSM1)\n"
               << "  --map-date <YYYYMMDD>      Map date string (default: 20261209)\n"
@@ -78,6 +79,8 @@ int main(int argc, char** argv) {
             cfg.clip_geojson = need_val(arg);
         } else if (arg == "--bounds") {
             cfg.bounds_file = need_val(arg);
+        } else if (arg == "--addresses") {
+            cfg.address_files.push_back(need_val(arg));
         } else if (arg == "--build-bounds") {
             std::string in_pbf = need_val(arg);
             std::string out_bounds = need_val(arg);

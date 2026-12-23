@@ -122,4 +122,97 @@ TEST(OsmReaderTest, ReadNcPbfIfPresent) {
     std::filesystem::remove_all(cfg.work_dir);
 }
 
+TEST(OsmReaderTest, OpenAddressesCsvAndGeoJsonIngestion) {
+    namespace fs = std::filesystem;
+    fs::path tmp_dir = fs::temp_directory_path() / "osm2sync_test_openaddresses";
+    fs::remove_all(tmp_dir);
+    fs::create_directories(tmp_dir / "work");
+
+    fs::path csv_path = tmp_dir / "belmont.csv";
+    {
+        std::ofstream out(csv_path);
+        out << "LON,LAT,NUMBER,STREET,UNIT,CITY,DISTRICT,REGION,POSTCODE,ID,HASH\n";
+        // Duplicate of existing OSM address (must be skipped)
+        out << "-81.03807,35.22453,100,South Point Road,,Belmont,Gaston,North Carolina,28012,1,a\n";
+        // New valid address on Pinnacle Center Dr (missing city/state -> filled from admin_index)
+        out << "-81.04120,35.24150,410,\"Pinnacle Center Drive\",,,,NC,28012,2,b\n";
+        // Outside bbox (must be skipped)
+        out << "-75.00000,35.24150,999,Far Away Road,,Nowhere,,NC,28012,3,c\n";
+    }
+
+    fs::path geojson_path = tmp_dir / "extra.geojson";
+    {
+        std::ofstream out(geojson_path);
+        out << "{\"type\":\"Feature\",\"geometry\":{\"type\":\"Point\",\"coordinates\":[-81.04100,35.24160]},"
+               "\"properties\":{\"number\":\"420\",\"street\":\"Pinnacle Center Drive\",\"postcode\":\"28012\"}}\n";
+    }
+
+    AdminSpatialIndex admin_idx;
+    admin_idx.add_boundary(
+        8, "Belmont", "USA",
+        {{{3520000, -8106000}, {3520000, -8101000}, {3526000, -8101000}, {3526000, -8106000}, {3520000, -8106000}}},
+        {});
+    admin_idx.build_index();
+
+    CompileConfig cfg;
+    cfg.work_dir = (tmp_dir / "work").string();
+    cfg.default_country = "US";
+    cfg.default_state = "North Carolina";
+    cfg.address_files = {csv_path.string(), geojson_path.string()};
+
+    OsmDatasetSummary summary;
+    summary.work_dir = cfg.work_dir;
+    summary.num_buckets = 4;
+    summary.min_lat_e5 = 3520000;
+    summary.max_lat_e5 = 3526000;
+    summary.min_lon_e5 = -8106000;
+    summary.max_lon_e5 = -8101000;
+
+    AddressPoint existing;
+    existing.osm_id = 12345;
+    existing.lat_e5 = 3522453;
+    existing.lon_e5 = -8103807;
+    existing.house_number = "100";
+    existing.street = "S Point Rd";
+    existing.city = "Belmont";
+    existing.state = "NC";
+    existing.postcode = "28012";
+    existing.country = "USA";
+
+    std::size_t added = OsmReader::ingest_openaddresses(cfg, summary, admin_idx, {existing});
+    EXPECT_EQ(added, 2u);
+    EXPECT_EQ(summary.address_points, 3u);
+
+    std::vector<AddressPoint> all_addrs;
+    for (int b = 0; b < summary.num_buckets; ++b) {
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "addr_%03d.bin", b);
+        std::vector<AddressPoint> bucket;
+        if (TileSpillReader::read_addresses((tmp_dir / "work" / buf).string(), bucket)) {
+            all_addrs.insert(all_addrs.end(), bucket.begin(), bucket.end());
+        }
+    }
+    EXPECT_EQ(all_addrs.size(), 3u);
+
+    bool found_410 = false, found_420 = false;
+    for (const auto& ap : all_addrs) {
+        if (ap.house_number == "410") {
+            found_410 = true;
+            EXPECT_EQ(ap.street, "Pinnacle Center Dr");
+            EXPECT_EQ(ap.city, "Belmont");
+            EXPECT_EQ(ap.state, "NC");
+            EXPECT_EQ(ap.country, "USA");
+        } else if (ap.house_number == "420") {
+            found_420 = true;
+            EXPECT_EQ(ap.street, "Pinnacle Center Dr");
+            EXPECT_EQ(ap.city, "Belmont");
+            EXPECT_EQ(ap.state, "NC");
+        }
+    }
+    EXPECT_TRUE(found_410);
+    EXPECT_TRUE(found_420);
+
+    fs::remove_all(tmp_dir);
+}
+
 } // namespace
