@@ -136,6 +136,7 @@ TEST(AcCompilerTest, BuildsValidAcBinWithHousesAndIntersections) {
     cfg.default_country = "USA";
     cfg.default_state = "NC";
     cfg.default_city = "Raleigh";
+    cfg.ac_emit_house_points = true;
 
     osm2sync::RegionProfile profile = osm2sync::RegionProfile::from_strings("NA", "NA_UC");
     fs::path ac_out = tmp / "ac.bin";
@@ -337,6 +338,7 @@ TEST(AcTest, SpatialAddressSnappingMismatchedCityOrStreet) {
     cfg.work_dir = work_dir;
     cfg.default_country = "USA";
     cfg.default_state = "NC";
+    cfg.ac_emit_house_points = true;
     osm2sync::RegionProfile prof = osm2sync::RegionProfile::from_strings("NA", "NA_UC");
 
     std::string ac_out = work_dir + "/ac.bin";
@@ -355,6 +357,78 @@ TEST(AcTest, AbbreviateStreetNames) {
     EXPECT_EQ(osm2sync::RoutingSemantics::abbreviate_street_name("North Street"), "North St");
     EXPECT_EQ(osm2sync::RoutingSemantics::abbreviate_street_name("Main Street West"), "Main St W");
     EXPECT_EQ(osm2sync::RoutingSemantics::abbreviate_street_name("North"), "North");
+    EXPECT_EQ(osm2sync::RoutingSemantics::canonical_street_key("South Point Road"), "S POINT RD");
+    EXPECT_EQ(osm2sync::RoutingSemantics::canonical_street_key("Pinnacle Center Drive"), "PINNACLE CENTER DR");
+}
+
+TEST(AcTest, DefaultA12StyleOmitsGroup13) {
+    namespace fs = std::filesystem;
+    fs::path tmp = fs::temp_directory_path() / "osm2sync_test_ac_a12";
+    fs::remove_all(tmp);
+    fs::create_directories(tmp);
+
+    osm2sync::OsmReader::Result osm_data;
+    osm_data.summary.num_buckets = 1;
+    osm_data.summary.road_segments = 1;
+    osm_data.summary.address_points = 1;
+    osm_data.summary.work_dir = tmp.string();
+
+    {
+        osm2sync::TileSpillWriter road_spiller(tmp.string(), "roads", 1);
+        osm2sync::RoadSegment seg;
+        seg.osm_way_id = 100;
+        seg.start_node_id = 1;
+        seg.end_node_id = 2;
+        seg.name = "Pinnacle Center Drive";
+        seg.city = "Apex";
+        seg.state = "NC";
+        seg.country = "USA";
+        seg.points = {{3571961, -7882260}, {3572000, -7882200}};
+        road_spiller.write_road(0, seg);
+        road_spiller.flush();
+
+        osm2sync::TileSpillWriter addr_spiller(tmp.string(), "addr", 1);
+        osm2sync::AddressPoint ap;
+        ap.house_number = "1701";
+        ap.street = "PINNACLE CENTER DR";
+        ap.city = "Apex";
+        ap.state = "NC";
+        ap.country = "USA";
+        ap.lat_e5 = 3571961;
+        ap.lon_e5 = -7882260;
+        addr_spiller.write_address(0, ap);
+        addr_spiller.flush();
+    }
+
+    fs::path placements_path = tmp / "placements.bin";
+    {
+        std::ofstream pfs(placements_path, std::ios::binary);
+        osm2sync::EdgePlacement ep{100, 0, 0};
+        pfs.write(reinterpret_cast<const char*>(&ep), sizeof(ep));
+    }
+
+    osm2sync::LmoreCompiler::Result lmore_res;
+    lmore_res.placements_file = placements_path.string();
+    osm2sync::CompileConfig cfg;
+    cfg.work_dir = tmp.string();
+    cfg.default_country = "USA";
+    cfg.default_state = "NC";
+    osm2sync::RegionProfile prof = osm2sync::RegionProfile::from_strings("NA", "NA_UC");
+
+    fs::path ac_out = tmp / "ac.bin";
+    auto res = osm2sync::AcCompiler::compile(osm_data, lmore_res, ac_out.string(), prof, cfg);
+    EXPECT_EQ(res.street_count, 1u);
+    EXPECT_EQ(res.house_points, 0u);
+
+    auto bin = read_all(ac_out);
+    EXPECT_EQ(rd_u16_le(bin.data() + 6), 1u); // names_per_record == 1 (A12 style)
+    std::uint32_t sec1_off = rd_u32_le(bin.data() + 28 + 8);
+    std::uint32_t g2_desc = rd_u32_le(bin.data() + sec1_off + 12 + 2 * 4);
+    std::uint32_t g13_desc = rd_u32_le(bin.data() + sec1_off + 12 + 13 * 4);
+    EXPECT_GT((g2_desc >> 15) & 0x1FFFFu, 0u);  // Group 2 map_ref_runs present
+    EXPECT_EQ((g13_desc >> 15) & 0x1FFFFu, 0u); // Group 13 omitted (no 65,535 cap)
+
+    fs::remove_all(tmp);
 }
 
 } // namespace

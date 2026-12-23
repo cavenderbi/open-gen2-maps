@@ -1,5 +1,6 @@
 #include "osm2sync/lmore_compiler.hpp"
 #include "osm2sync/codec.hpp"
+#include "osm2sync/routing_semantics.hpp"
 #include "osm2sync/tile_spiller.hpp"
 
 #include <libdeflate.h>
@@ -3873,17 +3874,21 @@ LmoreCompiler::Result LmoreCompiler::build_to_directory(
         }
 
         if (!bucket_addrs.empty()) {
+            auto norm_street_key = [](const std::string& raw) {
+                std::string k = RoutingSemantics::canonical_street_key(raw);
+                return k.empty() ? to_upper_ascii(trim_copy(raw)) : k;
+            };
             std::unordered_map<std::string, std::vector<int>> street_to_local;
             for (std::size_t li = 0; li < bucket_roads.size(); ++li) {
                 if (!bucket_roads[li].name.empty()) {
-                    std::string nm = to_upper_ascii(trim_copy(bucket_roads[li].name));
+                    std::string nm = norm_street_key(bucket_roads[li].name);
                     if (!nm.empty()) street_to_local[nm].push_back(static_cast<int>(li));
                 }
             }
             for (const auto& ap : bucket_addrs) {
                 int hnum = parse_house_number(ap.house_number);
                 if (hnum <= 0 || ap.street.empty()) continue;
-                std::string st = to_upper_ascii(trim_copy(ap.street));
+                std::string st = norm_street_key(ap.street);
                 auto sit = street_to_local.find(st);
                 if (sit == street_to_local.end()) continue;
 

@@ -127,6 +127,7 @@ struct CompileConfig {
     std::string default_county;
     std::string default_city;
     bool enable_shortcuts = true;
+    bool ac_emit_house_points = false;
     int threads = 6;
     int minimap_leaf_target = 256;
     int minimap_max_depth = 12;

@@ -457,4 +457,45 @@ std::string RoutingSemantics::abbreviate_street_name(const std::string& raw) {
     return out;
 }
 
+std::string RoutingSemantics::canonical_street_key(const std::string& raw) {
+    static const std::unordered_map<std::string, std::string> kAbbrevs = {
+        {"NORTH", "N"}, {"SOUTH", "S"}, {"EAST", "E"}, {"WEST", "W"},
+        {"NORTHEAST", "NE"}, {"NORTHWEST", "NW"}, {"SOUTHEAST", "SE"}, {"SOUTHWEST", "SW"},
+        {"STREET", "ST"}, {"ROAD", "RD"}, {"AVENUE", "AVE"}, {"BOULEVARD", "BLVD"},
+        {"DRIVE", "DR"}, {"LANE", "LN"}, {"COURT", "CT"}, {"CIRCLE", "CIR"},
+        {"PLACE", "PL"}, {"PARKWAY", "PKWY"}, {"HIGHWAY", "HWY"},
+        {"TRAIL", "TRL"}, {"TERRACE", "TER"}
+    };
+    std::string out;
+    std::size_t i = 0;
+    while (i < raw.size()) {
+        while (i < raw.size() && std::isspace(static_cast<unsigned char>(raw[i]))) {
+            ++i;
+        }
+        std::size_t j = i;
+        while (j < raw.size() && !std::isspace(static_cast<unsigned char>(raw[j]))) {
+            ++j;
+        }
+        if (j > i) {
+            std::string tok;
+            tok.reserve(j - i);
+            for (std::size_t k = i; k < j; ++k) {
+                char c = raw[k];
+                if (c != '.' && c != ',') {
+                    tok.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(c))));
+                }
+            }
+            if (!tok.empty()) {
+                if (!out.empty()) {
+                    out.push_back(' ');
+                }
+                auto it = kAbbrevs.find(tok);
+                out.append(it != kAbbrevs.end() ? it->second : tok);
+            }
+        }
+        i = j;
+    }
+    return out;
+}
+
 } // namespace osm2sync

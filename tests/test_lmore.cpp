@@ -371,4 +371,62 @@ TEST(LmoreCompilerTest, NonbaseIncomingOwnedEdgePreservesOwnerAndOppBearings) {
     fs::remove_all(tmp_root);
 }
 
+TEST(LmoreTest, CanonicalStreetKeyAttachesHouseRangesAcrossAbbreviations) {
+    namespace fs = std::filesystem;
+    fs::path tmp = fs::temp_directory_path() / "osm2sync_test_lmore_hr";
+    fs::remove_all(tmp);
+    fs::create_directories(tmp);
+
+    osm2sync::OsmReader::Result osm_data;
+    osm_data.summary.num_buckets = 1;
+    osm_data.summary.road_segments = 1;
+    osm_data.summary.address_points = 2;
+    osm_data.summary.work_dir = tmp.string();
+
+    {
+        osm2sync::TileSpillWriter road_spiller(tmp.string(), "roads", 1);
+        osm2sync::RoadSegment seg;
+        seg.osm_way_id = 42;
+        seg.start_node_id = 1;
+        seg.end_node_id = 2;
+        seg.name = "Pinnacle Center Drive";
+        seg.city = "Apex";
+        seg.road_type = 6;
+        seg.speed_class = 7;
+        seg.speed_limit_kph = 40;
+        seg.points = {{3571900, -7882260}, {3572000, -7882260}};
+        road_spiller.write_road(0, seg);
+        road_spiller.flush();
+
+        osm2sync::TileSpillWriter addr_spiller(tmp.string(), "addr", 1);
+        osm2sync::AddressPoint ap1;
+        ap1.house_number = "1701";
+        ap1.street = "PINNACLE CENTER DR";
+        ap1.city = "Apex";
+        ap1.lat_e5 = 3571920;
+        ap1.lon_e5 = -7882250;
+        addr_spiller.write_address(0, ap1);
+
+        osm2sync::AddressPoint ap2 = ap1;
+        ap2.house_number = "1760";
+        ap2.lat_e5 = 3571980;
+        addr_spiller.write_address(0, ap2);
+        addr_spiller.flush();
+    }
+
+    osm2sync::CompileConfig cfg;
+    cfg.work_dir = tmp.string();
+    cfg.enable_shortcuts = false;
+    osm2sync::RegionProfile profile = osm2sync::RegionProfile::from_strings("NA", "NA_UC");
+    fs::path out_dir = tmp / "lmore_data";
+    auto res = osm2sync::LmoreCompiler::build_to_directory(osm_data, out_dir.string(), profile, cfg);
+    EXPECT_GT(res.record_count, 0u);
+
+    std::ifstream tfs(out_dir / "tables.binary", std::ios::binary | std::ios::ate);
+    ASSERT_TRUE(tfs.is_open());
+    EXPECT_GT(tfs.tellg(), 0);
+
+    fs::remove_all(tmp);
+}
+
 } // namespace

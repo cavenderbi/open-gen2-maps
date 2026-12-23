@@ -130,47 +130,7 @@ std::string collapse_spaces(const std::string& s) {
 }
 
 std::string canonical_street_key(const std::string& raw) {
-    static const std::unordered_map<std::string, std::string> kAbbrevs = {
-        {"NORTH", "N"}, {"SOUTH", "S"}, {"EAST", "E"}, {"WEST", "W"},
-        {"NORTHEAST", "NE"}, {"NORTHWEST", "NW"}, {"SOUTHEAST", "SE"}, {"SOUTHWEST", "SW"},
-        {"STREET", "ST"}, {"ROAD", "RD"}, {"AVENUE", "AVE"}, {"BOULEVARD", "BLVD"},
-        {"DRIVE", "DR"}, {"LANE", "LN"}, {"COURT", "CT"}, {"CIRCLE", "CIR"},
-        {"PLACE", "PL"}, {"PARKWAY", "PKWY"}, {"HIGHWAY", "HWY"},
-        {"TRAIL", "TRL"}, {"TERRACE", "TER"}
-    };
-    std::string cleaned = to_upper_ascii(collapse_spaces(raw));
-    if (cleaned.empty()) {
-        return {};
-    }
-    std::string out;
-    std::size_t i = 0;
-    while (i < cleaned.size()) {
-        while (i < cleaned.size() && cleaned[i] == ' ') {
-            ++i;
-        }
-        std::size_t j = i;
-        while (j < cleaned.size() && cleaned[j] != ' ') {
-            ++j;
-        }
-        if (j > i) {
-            std::string tok;
-            tok.reserve(j - i);
-            for (std::size_t k = i; k < j; ++k) {
-                if (cleaned[k] != '.' && cleaned[k] != ',') {
-                    tok.push_back(cleaned[k]);
-                }
-            }
-            if (!tok.empty()) {
-                if (!out.empty()) {
-                    out.push_back(' ');
-                }
-                auto it = kAbbrevs.find(tok);
-                out.append(it != kAbbrevs.end() ? it->second : tok);
-            }
-        }
-        i = j;
-    }
-    return out;
+    return RoutingSemantics::canonical_street_key(raw);
 }
 
 std::string country_display_name(const std::string& iso) {
@@ -2306,8 +2266,9 @@ AcCompiler::Result AcCompiler::compile(
         upper_state_lookup.emplace(to_upper_ascii(st.country) + std::string(1, '\0') + to_upper_ascii(st.state), st.id);
     }
 
-    StreamPool addr_pool{spill_dir, "addr_", {}, {}};
-    for (int b = 0; b < osm_data.summary.num_buckets; ++b) {
+    if (cfg.ac_emit_house_points) {
+        StreamPool addr_pool{spill_dir, "addr_", {}, {}};
+        for (int b = 0; b < osm_data.summary.num_buckets; ++b) {
         std::vector<AddressPoint> addrs;
         std::string bpath = osm_data.addr_bucket_path(b);
         if (!TileSpillReader::read_addresses(bpath, addrs)) {
@@ -2364,8 +2325,9 @@ AcCompiler::Result AcCompiler::compile(
                 }
             }
         }
+        }
+        addr_pool.close_all();
     }
-    addr_pool.close_all();
 
     // Pass 1: Build CountryHeader / StateHeader / CityHeader one state at a time
     std::map<std::string, std::vector<StateHeader>> country_states;
