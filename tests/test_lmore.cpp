@@ -242,4 +242,133 @@ TEST(LmoreCompilerTest, BuildsBaseAndMultiLevelChDataset) {
     fs::remove_all(tmp_root);
 }
 
+TEST(LmoreCompilerTest, NonbaseIncomingOwnedEdgePreservesOwnerAndOppBearings) {
+    namespace fs = std::filesystem;
+    fs::path tmp_root = fs::temp_directory_path() / "test_lmore_bearings";
+    fs::remove_all(tmp_root);
+    fs::create_directories(tmp_root / "work");
+    fs::create_directories(tmp_root / "lmore");
+
+    osm2sync::CompileConfig cfg;
+    cfg.work_dir = (tmp_root / "work").string();
+    cfg.enable_shortcuts = true;
+    auto profile = osm2sync::RegionProfile::from_strings("NA", "NA_UC");
+
+    osm2sync::OsmReader::Result osm_data;
+    osm_data.summary.work_dir = cfg.work_dir;
+    osm_data.summary.num_buckets = 1;
+    osm_data.summary.min_lat_e5 = 3522000;
+    osm_data.summary.max_lat_e5 = 3525000;
+    osm_data.summary.min_lon_e5 = -8104000;
+    osm_data.summary.max_lon_e5 = -8103000;
+
+    // Chain of bidirectional road_type=2/3 segments so CH contraction promotes nodes
+    // and emits both outgoing (fwd) and incoming (rev) owned edges on non-base nodes.
+    std::vector<osm2sync::RoadSegment> roads = {
+        make_road(1001, 100, 101, 3524000, -8103500, 3523500, -8103300, 2, 65, "R L Stowe Rd", "NC 273"),
+        make_road(1002, 101, 102, 3523500, -8103300, 3523000, -8103100, 2, 65, "R L Stowe Rd", "NC 273"),
+        make_road(1003, 102, 103, 3523000, -8103100, 3522500, -8103400, 2, 65, "R L Stowe Rd", "NC 273"),
+        make_road(1004, 103, 104, 3522500, -8103400, 3522000, -8103600, 2, 65, "S Point Rd", "NC 273"),
+        make_road(1005, 100, 105, 3524000, -8103500, 3524500, -8103200, 3, 65, "Keener Blvd", "NC 273"),
+        make_road(1006, 104, 106, 3522000, -8103600, 3521500, -8103500, 3, 65, "S Point Rd", "NC 273"),
+    };
+    for (auto& r : roads) r.flags = 0x00;
+
+    {
+        osm2sync::TileSpillWriter writer(cfg.work_dir, "roads", 1);
+        for (const auto& r : roads) writer.write_road(0, r);
+        writer.flush();
+    }
+    osm_data.summary.road_segments = roads.size();
+
+    auto res = osm2sync::LmoreCompiler::build_to_directory(
+        osm_data, (tmp_root / "lmore").string(), profile, cfg);
+    ASSERT_GT(res.nonbase_record_count, 0u);
+
+    auto sec = read_file_bytes(tmp_root / "lmore" / "second_index.binary");
+    ASSERT_GE(sec.size(), 32u);
+
+    auto read_u128 = [](const std::uint8_t* p, std::size_t& off) {
+        std::uint64_t v = 0;
+        while (true) {
+            std::uint8_t b = p[off++];
+            v = (v << 7) | (b & 0x7Fu);
+            if ((b & 0x80u) != 0) break;
+        }
+        return v;
+    };
+
+    bool checked_pair = false;
+    for (std::size_t r = 0; r + 32 <= sec.size(); r += 32) {
+        std::uint32_t key_hi = read_u32_le(sec.data() + r + 4);
+        int fam = static_cast<int>((key_hi >> 26) & 0xFu);
+        if (fam == 0) continue;
+        std::uint32_t d_off = read_u32_le(sec.data() + r + 8);
+        std::uint32_t d_len = read_u32_le(sec.data() + r + 12);
+        if (d_len == 0) continue;
+
+        auto df = read_file_bytes(tmp_root / "lmore" / ("data.binary" + std::to_string(fam)));
+        ASSERT_LE(d_off + d_len, df.size());
+        const std::uint8_t* s = df.data() + d_off;
+        std::size_t pos = 4;
+        (void)read_u128(s, pos);
+        (void)read_u128(s, pos);
+        std::uint8_t rc = s[pos++], ra = s[pos++], rb = s[pos++];
+        pos++; // cutoff
+        int cnt = (rc == 0) ? 256 : rc;
+        int ca = ra;
+        int cb = (cnt == 256 && ra == 0 && rb == 0) ? 256 : rb;
+        std::vector<std::uint32_t> offs(cnt);
+        for (int i = 0; i < cnt; ++i) {
+            int w = (i < ca) ? 1 : ((i < ca + cb) ? 2 : 3);
+            std::uint32_t v = 0;
+            for (int j = 0; j < w; ++j) v |= static_cast<std::uint32_t>(s[pos++]) << (8 * j);
+            offs[i] = v;
+        }
+        std::size_t tend = pos;
+        for (int i = 0; i < cnt; ++i) {
+            const std::uint8_t* nb = s + tend + (i == 0 ? 0 : offs[i - 1]);
+            std::size_t np = 0;
+            np += 2; // group1, group2
+            std::uint8_t og1 = nb[np++], og2 = nb[np++];
+            int tot_own = og1 + og2;
+            std::vector<std::uint8_t> blens(tot_own);
+            for (int j = 0; j < tot_own; ++j) {
+                blens[j] = nb[np];
+                np += 2;
+            }
+            int blen = nb[np++] & 0x3F;
+            np += blen;
+            (void)read_u128(nb, np);
+            (void)read_u128(nb, np);
+            if (og1 >= 1 && og2 >= 1) {
+                // Match outgoing and incoming owned edges to the same target (rec_delta, target_ord)
+                for (int i1 = 0; i1 < og1; ++i1) {
+                    std::size_t off1 = np;
+                    for (int k = 0; k < i1; ++k) off1 += blens[k];
+                    const std::uint8_t* eb_out = nb + off1;
+                    for (int i2 = og1; i2 < tot_own; ++i2) {
+                        std::size_t off2 = np;
+                        for (int k = 0; k < i2; ++k) off2 += blens[k];
+                        const std::uint8_t* eb_in = nb + off2;
+                        if (eb_out[2] == eb_in[2] && (eb_out[1] & 0x80u) == (eb_in[1] & 0x80u)) {
+                            std::uint8_t out_owner_b = eb_out[0] & 0x7Fu;
+                            std::uint8_t out_opp_b = eb_out[1] & 0x7Fu;
+                            std::uint8_t in_owner_b = eb_in[0] & 0x7Fu;
+                            std::uint8_t in_opp_b = eb_in[1] & 0x7Fu;
+                            if (out_owner_b != out_opp_b) {
+                                EXPECT_EQ(in_owner_b, out_owner_b);
+                                EXPECT_EQ(in_opp_b, out_opp_b);
+                                checked_pair = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    EXPECT_TRUE(checked_pair);
+    fs::remove_all(tmp_root);
+}
+
 } // namespace

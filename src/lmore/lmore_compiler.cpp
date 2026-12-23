@@ -4570,7 +4570,9 @@ LmoreCompiler::Result LmoreCompiler::build_to_directory(
                     std::int32_t delta = target_rec - cell.record_idx;
 
                     int owner_b = 0, opp_b = 0;
-                    bool bearing_fwd = (oe.is_outgoing == oe.traverse_forward);
+                    // owner_b is always at the owning node and opp_b at the target node,
+                    // independent of whether the edge is outgoing or incoming.
+                    bool bearing_fwd = oe.traverse_forward;
                     bool has_len_ext = (e.length_metres > 9999);
                     std::uint64_t len_ext_off = 0;
                     if (has_len_ext) {
