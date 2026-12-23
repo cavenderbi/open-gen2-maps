@@ -158,6 +158,19 @@ TEST(CodecTest, RegionProfileAndRoutingSemantics) {
         {"highway", "service"}, {"service", "parking_aisle"}
     };
     EXPECT_FALSE(RoutingSemantics::classify_way(nauc, pa_tags).routable);
+
+    std::unordered_map<std::string, std::string> ferry_tags = {
+        {"route", "ferry"}, {"motor_vehicle", "yes"}, {"name", "Cedar Island - Ocracoke"}
+    };
+    auto fcls = RoutingSemantics::classify_way(nauc, ferry_tags);
+    EXPECT_TRUE(fcls.routable);
+    EXPECT_NE(fcls.flags & (1u << 3), 0u);
+    EXPECT_EQ(fcls.speed_limit_kph, 20);
+
+    std::unordered_map<std::string, std::string> foot_ferry_tags = {
+        {"route", "ferry"}, {"motor_vehicle", "no"}, {"foot", "yes"}
+    };
+    EXPECT_FALSE(RoutingSemantics::classify_way(nauc, foot_ferry_tags).routable);
 }
 
 TEST(CodecTest, TileSpillerRoundtrip) {

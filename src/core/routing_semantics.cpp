@@ -189,25 +189,35 @@ RoutingSemantics::RoadClassification RoutingSemantics::classify_way(
     RoadClassification out;
 
     const std::string* hw_ptr = find_tag(tags, "highway");
-    if (!hw_ptr || hw_ptr->empty()) {
-        return out;
-    }
-    const std::string& hw = *hw_ptr;
+    const std::string* route_ptr = find_tag(tags, "route");
+    bool is_ferry = (route_ptr && trim_lower(*route_ptr) == "ferry");
+    const std::string hw = hw_ptr ? *hw_ptr : std::string();
 
-    if (hw == "service") {
-        if (const std::string* svc = find_tag(tags, "service")) {
-            if (*svc == "parking_aisle" || *svc == "driveway" ||
-                *svc == "drive-through" || *svc == "emergency_access") {
+    if (hw.empty()) {
+        if (!is_ferry) {
+            return out;
+        }
+        if (const std::string* foot = find_tag(tags, "foot")) {
+            if (trim_lower(*foot) == "only") {
                 return out;
             }
         }
-    }
-    if (!is_default_motorcar_drivable(hw)) {
-        return out;
-    }
-    if (const std::string* area = find_tag(tags, "area")) {
-        if (*area == "yes") {
+    } else {
+        if (hw == "service") {
+            if (const std::string* svc = find_tag(tags, "service")) {
+                if (*svc == "parking_aisle" || *svc == "driveway" ||
+                    *svc == "drive-through" || *svc == "emergency_access") {
+                    return out;
+                }
+            }
+        }
+        if (!is_default_motorcar_drivable(hw) && !is_ferry) {
             return out;
+        }
+        if (const std::string* area = find_tag(tags, "area")) {
+            if (*area == "yes") {
+                return out;
+            }
         }
     }
     if (is_access_denied(tags)) {
@@ -241,8 +251,8 @@ RoutingSemantics::RoadClassification RoutingSemantics::classify_way(
     if (const std::string* ms = find_tag(tags, "maxspeed")) {
         parsed_kph = parse_maxspeed_kph(*ms);
     }
-    int kph = parsed_kph > 0 ? parsed_kph : default_speed_kph(hw, profile);
-    std::uint8_t speed_class = estimate_speed_category(hw, parsed_kph, profile);
+    int kph = parsed_kph > 0 ? parsed_kph : (is_ferry ? 20 : default_speed_kph(hw, profile));
+    std::uint8_t speed_class = estimate_speed_category(hw, parsed_kph > 0 ? parsed_kph : (is_ferry ? 20 : 0), profile);
 
     std::uint8_t priority = 4;
     if (road_type == 0 || road_type == 1) priority = 1;
