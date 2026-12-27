@@ -1467,8 +1467,10 @@ struct EdgeCache {
     }
 
     std::array<std::uint8_t, 4> to_tuple4(int ei, bool has_tail) const {
+        const int df = dir_flags[ei] & 3;
+        const std::uint8_t b0 = (df == 1) ? 0x80u : ((df == 2) ? 0x40u : 0x00u);
         return {
-            0x00,
+            b0,
             attr_b1[ei],
             attr_b2[ei],
             static_cast<std::uint8_t>(0x40u | (has_tail ? 0x80u : 0x00u))
@@ -3177,7 +3179,7 @@ std::vector<std::uint8_t> build_cell_attribute_record(
 
     std::string def_state = cfg.default_state;
     std::string def_county = cfg.default_county;
-    std::string def_country = cfg.default_country;
+    std::string def_country = !cfg.default_country.empty() ? cfg.default_country : profile.default_country_iso;
 
     for (int ei : cell_owned_edges) {
         const auto& s = segments.at(ei);
@@ -3885,6 +3887,7 @@ LmoreCompiler::Result LmoreCompiler::build_to_directory(
                     if (!nm.empty()) street_to_local[nm].push_back(static_cast<int>(li));
                 }
             }
+            std::unordered_map<int, std::unordered_map<std::string, int>> zip_votes_by_local;
             for (const auto& ap : bucket_addrs) {
                 int hnum = parse_house_number(ap.house_number);
                 if (hnum <= 0 || ap.street.empty()) continue;
@@ -3926,6 +3929,33 @@ LmoreCompiler::Result LmoreCompiler::build_to_directory(
                     int global_ei = base_ei + best_li;
                     if (left_side) left_nums_by_seg[global_ei].push_back(hnum);
                     else right_nums_by_seg[global_ei].push_back(hnum);
+
+                    auto& seg = bucket_roads[best_li];
+                    if (seg.postcode.empty() && !ap.postcode.empty()) {
+                        zip_votes_by_local[best_li][trim_copy(ap.postcode)]++;
+                    }
+                    if (seg.city.empty() && !ap.city.empty()) {
+                        seg.city = trim_copy(ap.city);
+                    }
+                    if (seg.state.empty() && !ap.state.empty()) {
+                        seg.state = trim_copy(ap.state);
+                    }
+                    if (seg.country.empty() && !ap.country.empty()) {
+                        seg.country = trim_copy(ap.country);
+                    }
+                }
+            }
+            for (auto& [li, votes] : zip_votes_by_local) {
+                std::string best_zip;
+                int best_cnt = 0;
+                for (const auto& [z, cnt] : votes) {
+                    if (cnt > best_cnt) {
+                        best_cnt = cnt;
+                        best_zip = z;
+                    }
+                }
+                if (!best_zip.empty()) {
+                    bucket_roads[li].postcode = std::move(best_zip);
                 }
             }
         }
@@ -4732,6 +4762,7 @@ LmoreCompiler::Result LmoreCompiler::build_to_directory(
     // Build eco/acc weight binaries matching shortcut_weight.ksy
     Result res;
     res.tier_counts = tier_counts;
+    res.house_range_count = static_cast<std::uint32_t>(house_ranges.size());
     res.record_count = static_cast<std::uint32_t>(base_cells.size());
     for (int f = 1; f <= 5; ++f) {
         res.nonbase_record_count += tier_counts[f];

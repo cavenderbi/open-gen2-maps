@@ -289,7 +289,7 @@ public:
         return tokens;
     }
 
-    std::vector<std::vector<std::uint8_t>> build_group6_pages() const;
+    std::vector<std::pair<std::vector<std::uint8_t>, std::uint32_t>> build_group6_pages() const;
 
 private:
     std::vector<DictEntry> entries_;
@@ -332,14 +332,15 @@ std::vector<std::uint8_t> build_slot_page(
     return build_tagged_slot_page(prefix, records, nullptr);
 }
 
-std::vector<std::vector<std::uint8_t>> GlobalDictionary::build_group6_pages() const {
+std::vector<std::pair<std::vector<std::uint8_t>, std::uint32_t>> GlobalDictionary::build_group6_pages() const {
     if (entries_.empty()) {
         return {};
     }
-    std::vector<std::vector<std::uint8_t>> pages;
+    std::vector<std::pair<std::vector<std::uint8_t>, std::uint32_t>> pages;
     std::vector<std::vector<std::uint8_t>> batch_recs;
     std::vector<std::uint16_t> batch_tags;
     std::size_t cur_payload = 0;
+    std::uint32_t last_id = 0;
 
     auto write_pascal = [](std::vector<std::uint8_t>& out, const std::string& s) {
         std::size_t len = std::min<std::size_t>(s.size(), 255);
@@ -355,7 +356,7 @@ std::vector<std::vector<std::uint8_t>> GlobalDictionary::build_group6_pages() co
         write_pascal(rec, e.alias);
         std::size_t projected = 2 * (batch_recs.size() + 2) + cur_payload + rec.size();
         if (!batch_recs.empty() && projected > 0x3FFFu) {
-            pages.push_back(build_tagged_slot_page({}, batch_recs, &batch_tags));
+            pages.push_back({build_tagged_slot_page({}, batch_recs, &batch_tags), last_id});
             batch_recs.clear();
             batch_tags.clear();
             cur_payload = 0;
@@ -363,9 +364,10 @@ std::vector<std::vector<std::uint8_t>> GlobalDictionary::build_group6_pages() co
         cur_payload += rec.size();
         batch_recs.push_back(std::move(rec));
         batch_tags.push_back(static_cast<std::uint16_t>((e.tag & 0x3) << 14));
+        last_id = static_cast<std::uint32_t>(e.id);
     }
     if (!batch_recs.empty()) {
-        pages.push_back(build_tagged_slot_page({}, batch_recs, &batch_tags));
+        pages.push_back({build_tagged_slot_page({}, batch_recs, &batch_tags), last_id});
     }
     return pages;
 }
@@ -727,13 +729,13 @@ struct MapRefKey {
     std::uint32_t first_word = 0;
     std::uint32_t second_word = 0;
 
-    static MapRefKey make(std::uint32_t record_idx, int family, int selector,
-                          int owned_ordinal, bool dir1, int cat_idx) {
+    static MapRefKey make(std::uint32_t record_idx, int family, int attr_elem_idx,
+                          int local_node_ordinal, bool dir1, int owned_ordinal) {
         std::uint32_t first = ((record_idx & 0x00FFFFFFu) << 8) | static_cast<std::uint32_t>(family & 0xF);
-        std::uint32_t second = static_cast<std::uint32_t>(selector & 0x3FF) |
-                               (static_cast<std::uint32_t>(owned_ordinal & 0x3FF) << 10) |
+        std::uint32_t second = static_cast<std::uint32_t>(attr_elem_idx & 0x3FF) |
+                               (static_cast<std::uint32_t>(local_node_ordinal & 0x3FF) << 10) |
                                (static_cast<std::uint32_t>(dir1 ? 1 : 0) << 20) |
-                               (static_cast<std::uint32_t>(cat_idx & 0x7FF) << 21);
+                               (static_cast<std::uint32_t>(owned_ordinal & 0x7FF) << 21);
         return {first, second};
     }
 
@@ -2211,7 +2213,7 @@ AcCompiler::Result AcCompiler::compile(
             sseg.start_lon_e5 = seg.points.front().lon_e5;
             sseg.end_lat_e5 = seg.points.back().lat_e5;
             sseg.end_lon_e5 = seg.points.back().lon_e5;
-            MapRefKey mr = MapRefKey::make(pl.record_idx, 0, pl.local_node_ordinal, pl.owned_ordinal, true, 0);
+            MapRefKey mr = MapRefKey::make(pl.record_idx, 0, 0, pl.local_node_ordinal, true, pl.owned_ordinal);
             sseg.map_ref_first = mr.first_word;
             sseg.map_ref_second = mr.second_word;
             write_spilled_segment(seg_pool.get(sid), sseg);
@@ -2527,8 +2529,8 @@ AcCompiler::Result AcCompiler::compile(
         flat_clusters.clear();
         cluster_street_range.clear();
 
-        for (auto& p : dict.build_group6_pages()) {
-            sec0_groups[6].push_back({std::move(p), 0});
+        for (auto& pb : dict.build_group6_pages()) {
+            sec0_groups[6].push_back({std::move(pb.first), pb.second});
         }
 
         std::vector<std::vector<std::uint8_t>> list_bytes(global_name_lists.size());

@@ -14,6 +14,7 @@ public:
     struct Result {
         std::uint32_t record_count = 0;
         std::uint32_t nonbase_record_count = 0;
+        std::uint32_t house_range_count = 0;
         std::array<std::uint32_t, 6> tier_counts{};
         std::string placements_file; // Binary file mapping road_segment_idx -> EdgePlacement
         std::vector<std::uint8_t> eco_weights_binary;

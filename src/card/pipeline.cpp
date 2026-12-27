@@ -117,7 +117,7 @@ CompileSummary CardPipeline::compile(const CompileConfig& cfg) {
 
     Packager::write_manifest_txt(
         lmore_dir.string(), cfg.map_date, profile,
-        true, true, true, ac_res.house_points > 0);
+        true, true, true, ac_res.house_points > 0 || lmore_res.house_range_count > 0);
 
     // 7. Hash lmore_data LAST so md5manifest.txt matches every generated file
     auto t_manifest = std::chrono::steady_clock::now();
