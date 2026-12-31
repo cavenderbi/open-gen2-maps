@@ -1613,6 +1613,88 @@ std::size_t ingest_openaddresses_with_spiller(
     return added;
 }
 
+// Compact sorted-vector + string-arena store for road route relation refs per way.
+class WayRouteRefStore {
+public:
+    struct RefSlice {
+        std::uint32_t offset = 0;
+        std::uint32_t len = 0;
+    };
+
+    RefSlice intern_ref(std::string_view ref) {
+        std::uint32_t offset = static_cast<std::uint32_t>(arena_.size());
+        std::uint32_t len = static_cast<std::uint32_t>(ref.size());
+        arena_.append(ref);
+        return RefSlice{offset, len};
+    }
+
+    void add(std::int64_t way_id, RefSlice slice) {
+        entries_.push_back(Entry{way_id, slice.offset, slice.len});
+    }
+
+    void finalize() {
+        if (entries_.empty()) return;
+        std::stable_sort(entries_.begin(), entries_.end(),
+            [](const Entry& a, const Entry& b) { return a.way_id < b.way_id; });
+
+        std::size_t write_idx = 0;
+        std::size_t i = 0;
+        const std::size_t n = entries_.size();
+        while (i < n) {
+            std::size_t j = i + 1;
+            while (j < n && entries_[j].way_id == entries_[i].way_id) {
+                ++j;
+            }
+            if (j - i == 1) {
+                entries_[write_idx++] = entries_[i];
+            } else {
+                std::string merged(arena_.data() + entries_[i].offset, entries_[i].len);
+                for (std::size_t k = i + 1; k < j; ++k) {
+                    std::string_view sv(arena_.data() + entries_[k].offset, entries_[k].len);
+                    if (merged.find(sv) == std::string::npos) {
+                        merged.push_back(';');
+                        merged.append(sv);
+                    }
+                }
+                if (merged.size() == entries_[i].len) {
+                    entries_[write_idx++] = entries_[i];
+                } else {
+                    RefSlice merged_slice = intern_ref(merged);
+                    entries_[write_idx++] = Entry{entries_[i].way_id, merged_slice.offset, merged_slice.len};
+                }
+            }
+            i = j;
+        }
+        entries_.resize(write_idx);
+        entries_.shrink_to_fit();
+        arena_.shrink_to_fit();
+    }
+
+    std::string_view find(std::int64_t way_id) const {
+        auto it = std::lower_bound(entries_.begin(), entries_.end(), way_id,
+            [](const Entry& e, std::int64_t id) { return e.way_id < id; });
+        if (it != entries_.end() && it->way_id == way_id) {
+            return std::string_view(arena_.data() + it->offset, it->len);
+        }
+        return {};
+    }
+
+    void clear() {
+        std::vector<Entry>().swap(entries_);
+        std::string().swap(arena_);
+    }
+
+private:
+    struct Entry {
+        std::int64_t way_id;
+        std::uint32_t offset;
+        std::uint32_t len;
+    };
+
+    std::vector<Entry> entries_;
+    std::string arena_;
+};
+
 template <typename EmitAddrFn, typename EmitPoiFn>
 struct Pass1Handler : public osmium::handler::Handler {
     MmapNodeStore& node_store;
@@ -1620,8 +1702,8 @@ struct Pass1Handler : public osmium::handler::Handler {
     AdminSpatialIndex& admin_index;
     TileSpillWriter& minimap_spiller;
     std::vector<TurnRestriction>& turn_restrictions;
-    std::unordered_map<std::int64_t, std::string>& way_route_refs;
-    std::unordered_set<std::int64_t>& relation_way_ids;
+    WayRouteRefStore& way_route_refs;
+    std::vector<std::int64_t>& relation_way_ids;
     std::unordered_set<std::int64_t>& restriction_via_nodes;
     std::ofstream& rel_tmp_out;
     const EmitAddrFn& emit_addr;
@@ -1630,8 +1712,8 @@ struct Pass1Handler : public osmium::handler::Handler {
     Pass1Handler(
         MmapNodeStore& ns, OsmDatasetSummary& sum, AdminSpatialIndex& ai,
         TileSpillWriter& ms, std::vector<TurnRestriction>& tr,
-        std::unordered_map<std::int64_t, std::string>& wrr,
-        std::unordered_set<std::int64_t>& rwi,
+        WayRouteRefStore& wrr,
+        std::vector<std::int64_t>& rwi,
         std::unordered_set<std::int64_t>& rvn,
         std::ofstream& rto,
         const EmitAddrFn& ea,
@@ -1684,14 +1766,15 @@ struct Pass1Handler : public osmium::handler::Handler {
             std::string rel_ref = normalize_route_relation_ref(
                 get_tag_or_empty(tags, "network"), get_tag_or_empty(tags, "ref"));
             if (!rel_ref.empty()) {
+                bool interned = false;
+                WayRouteRefStore::RefSlice ref_slice{};
                 for (const auto& m : r.members()) {
                     if (m.type() == osmium::item_type::way) {
-                        auto& slot = way_route_refs[m.ref()];
-                        if (slot.empty()) {
-                            slot = rel_ref;
-                        } else if (slot.find(rel_ref) == std::string::npos) {
-                            slot += ";" + rel_ref;
+                        if (!interned) {
+                            ref_slice = way_route_refs.intern_ref(rel_ref);
+                            interned = true;
                         }
+                        way_route_refs.add(m.ref(), ref_slice);
                     }
                 }
             }
@@ -1749,7 +1832,7 @@ struct Pass1Handler : public osmium::handler::Handler {
                 if (mt != '?') {
                     rec.members.push_back(RelMember{mt, m.ref(), m.role()});
                     if (mt == 'w') {
-                        relation_way_ids.insert(m.ref());
+                        relation_way_ids.push_back(m.ref());
                     }
                 }
             }
@@ -1790,7 +1873,7 @@ struct Pass2Handler : public osmium::handler::Handler {
     const RegionProfile& profile;
     OsmDatasetSummary& summary;
     TileSpillWriter& minimap_spiller;
-    const std::unordered_set<std::int64_t>& relation_way_ids;
+    const std::vector<std::int64_t>& relation_way_ids;
     std::unordered_map<std::int64_t, std::vector<FixedPoint>>& relation_way_polylines;
     FlatNodeDegreeMap& routable_node_degree;
     std::ofstream& routable_tmp_out;
@@ -1799,7 +1882,7 @@ struct Pass2Handler : public osmium::handler::Handler {
 
     Pass2Handler(
         const MmapNodeStore& ns, const RegionProfile& prof, OsmDatasetSummary& sum,
-        TileSpillWriter& ms, const std::unordered_set<std::int64_t>& rwi,
+        TileSpillWriter& ms, const std::vector<std::int64_t>& rwi,
         std::unordered_map<std::int64_t, std::vector<FixedPoint>>& rwp,
         FlatNodeDegreeMap& rnd,
         std::ofstream& rto,
@@ -1818,7 +1901,7 @@ struct Pass2Handler : public osmium::handler::Handler {
         std::string_view rail = get_tag_or_empty(tags, "railway");
         std::string_view area_tag = get_tag_or_empty(tags, "area");
 
-        bool in_rel = (relation_way_ids.find(w.id()) != relation_way_ids.end());
+        bool in_rel = std::binary_search(relation_way_ids.begin(), relation_way_ids.end(), w.id());
         int road_style = (area_tag != "yes") ? minimap_road_style(hw) : -1;
         int a_style = area_style(tags);
         bool minimap_rail = (rail == "rail" || rail == "light_rail");
@@ -1982,8 +2065,8 @@ OsmReader::Result OsmReader::read_pbf(const CompileConfig& cfg, const RegionProf
     TileSpillWriter poi_spiller(cfg.work_dir, "poi", result.summary.num_buckets);
     TileSpillWriter minimap_spiller(cfg.work_dir, "minimap", result.summary.num_buckets);
 
-    std::unordered_map<std::int64_t, std::string> way_route_refs;
-    std::unordered_set<std::int64_t> relation_way_ids;
+    WayRouteRefStore way_route_refs;
+    std::vector<std::int64_t> relation_way_ids;
     std::unordered_set<std::int64_t> restriction_via_nodes;
 
     std::ofstream rel_tmp_out(rel_tmp_path, std::ios::binary | std::ios::trunc);
@@ -2085,6 +2168,13 @@ OsmReader::Result OsmReader::read_pbf(const CompileConfig& cfg, const RegionProf
     }
     rel_tmp_out.close();
     node_store.finish_writes();
+
+    std::sort(relation_way_ids.begin(), relation_way_ids.end());
+    relation_way_ids.erase(
+        std::unique(relation_way_ids.begin(), relation_way_ids.end()),
+        relation_way_ids.end());
+    relation_way_ids.shrink_to_fit();
+    way_route_refs.finalize();
 
     // ------------------------------------------------------------------------
     // Pass 2: Ways
@@ -2294,7 +2384,7 @@ OsmReader::Result OsmReader::read_pbf(const CompileConfig& cfg, const RegionProf
     }
     result.admin_index.build_index();
     std::unordered_map<std::int64_t, std::vector<FixedPoint>>().swap(relation_way_polylines);
-    std::unordered_set<std::int64_t>().swap(relation_way_ids);
+    std::vector<std::int64_t>().swap(relation_way_ids);
 
     // ------------------------------------------------------------------------
     // Resolve admin info & spill AddressPoints and PoiRecords
@@ -2395,9 +2485,9 @@ OsmReader::Result OsmReader::read_pbf(const CompileConfig& cfg, const RegionProf
             }
 
             if (base.ref.empty()) {
-                auto it = way_route_refs.find(way_id);
-                if (it != way_route_refs.end()) {
-                    base.ref = it->second;
+                std::string_view rref = way_route_refs.find(way_id);
+                if (!rref.empty()) {
+                    base.ref.assign(rref);
                 }
             }
 
@@ -2458,7 +2548,7 @@ OsmReader::Result OsmReader::read_pbf(const CompileConfig& cfg, const RegionProf
     }
     std::filesystem::remove(routable_tmp_path, ec);
     routable_node_degree.clear();
-    std::unordered_map<std::int64_t, std::string>().swap(way_route_refs);
+    way_route_refs.clear();
 
     road_spiller.flush();
     addr_spiller.flush();
