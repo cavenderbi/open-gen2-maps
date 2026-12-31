@@ -1971,6 +1971,8 @@ std::size_t ingest_places_with_spiller(
     TileSpillWriter& poi_spiller) {
     if (cfg.places_files.empty()) return 0;
 
+    const bool has_bbox = (summary.min_lat_e5 <= summary.max_lat_e5 &&
+                           summary.min_lon_e5 <= summary.max_lon_e5);
     std::size_t added = 0;
     std::int64_t next_synthetic_id = -1000000000LL;
 
@@ -1981,6 +1983,15 @@ std::size_t ingest_places_with_spiller(
         while (std::getline(in, line)) {
             double lat = 0.0, lon = 0.0;
             if (!parse_geojson_point_coords(line, lat, lon)) continue;
+
+            std::int32_t lat_e5 = static_cast<std::int32_t>(std::llround(lat * 1e5));
+            std::int32_t lon_e5 = static_cast<std::int32_t>(std::llround(lon * 1e5));
+            if (has_bbox) {
+                if (lat_e5 < summary.min_lat_e5 || lat_e5 > summary.max_lat_e5 ||
+                    lon_e5 < summary.min_lon_e5 || lon_e5 > summary.max_lon_e5) {
+                    continue;
+                }
+            }
 
             std::string status = to_lower_ascii(trim_str(extract_json_str(line, "operating_status")));
             if (status == "closed" || status == "permanently_closed") continue;
@@ -1997,8 +2008,6 @@ std::size_t ingest_places_with_spiller(
             name = collapse_spaces(name);
             if (name.empty()) continue;
 
-            std::int32_t lat_e5 = static_cast<std::int32_t>(std::llround(lat * 1e5));
-            std::int32_t lon_e5 = static_cast<std::int32_t>(std::llround(lon * 1e5));
             if (poi_seen_near(seen_pois, lat_e5, lon_e5, name)) continue;
             mark_poi_seen(seen_pois, lat_e5, lon_e5, name);
 

@@ -682,12 +682,14 @@ struct BuiltDict {
     std::unordered_map<std::uint32_t, std::uint32_t> sym_by_cp;
 };
 
-BuiltDict build_poi_dict(const std::vector<std::string>& names) {
+template <typename NameVec>
+BuiltDict build_poi_dict_from(const NameVec& items) {
     std::set<std::uint32_t> codepoints;
     for (std::uint32_t c = 0x20u; c <= 0x5Fu; ++c) {
         codepoints.insert(c);
     }
-    for (const std::string& s : names) {
+    for (const auto& item : items) {
+        const std::string& s = item.name;
         std::size_t pos = 0;
         while (pos < s.size()) {
             const std::uint32_t cp = to_upper_cp(utf8_next_cp(s, pos));
@@ -3035,7 +3037,7 @@ NearbyBuildResult build_nearby_speller_to_file(
     std::string_view entry_name,
     const fs::path& out_index_file,
     const std::vector<SpellerPosting>& all_postings,
-    const std::map<int, std::vector<SpellerPosting>>& by_category,
+    const std::map<int, std::vector<std::uint32_t>>& by_category,
     std::int32_t min_lat_micro,
     std::int32_t min_lon_micro,
     std::int32_t max_lat_micro,
@@ -3051,36 +3053,49 @@ NearbyBuildResult build_nearby_speller_to_file(
             std::memcpy(ver_hdr.data(), tag.data(), tag.size());
             out.write(reinterpret_cast<const char*>(ver_hdr.data()), 64);
 
-            auto write_spatial_postings = [&](const std::vector<SpellerPosting>& posts) -> std::vector<NearbyCellSpan> {
+            auto write_spatial_postings_range = [&](std::size_t count, auto&& get_posting) -> std::vector<NearbyCellSpan> {
                 constexpr std::size_t kGridSplitThreshold = 4096;
                 constexpr int kGridN = 8;
                 const std::int32_t mid_lat = min_lat_micro + (max_lat_micro - min_lat_micro) / 2;
                 const std::int32_t mid_lon = min_lon_micro + (max_lon_micro - min_lon_micro) / 2;
-                if (posts.size() <= kGridSplitThreshold || max_lat_micro <= min_lat_micro || max_lon_micro <= min_lon_micro) {
+                if (count <= kGridSplitThreshold || max_lat_micro <= min_lat_micro || max_lon_micro <= min_lon_micro) {
+                    std::vector<SpellerPosting> flat;
+                    flat.reserve(count);
+                    for (std::size_t i = 0; i < count; ++i) {
+                        flat.push_back(get_posting(i));
+                    }
                     require_u32(cursor, "nearbyBlockOffset");
-                    const std::uint64_t blen = write_auto_trie_block(out, posts, true);
+                    const std::uint64_t blen = write_auto_trie_block(out, flat, true);
                     require_u32(cursor + blen, "nearbyBlockEnd");
                     NearbyCellSpan sp{mid_lat, mid_lon, static_cast<std::uint32_t>(cursor), static_cast<std::uint32_t>(blen)};
                     cursor += blen;
                     return {sp};
                 }
-                std::vector<std::vector<SpellerPosting>> buckets(kGridN * kGridN);
+                std::vector<std::vector<std::uint32_t>> bucket_idxs(kGridN * kGridN);
                 const std::int64_t lat_span = std::max<std::int64_t>(1, static_cast<std::int64_t>(max_lat_micro) - min_lat_micro);
                 const std::int64_t lon_span = std::max<std::int64_t>(1, static_cast<std::int64_t>(max_lon_micro) - min_lon_micro);
-                for (const auto& p : posts) {
+                for (std::size_t i = 0; i < count; ++i) {
+                    const auto& p = get_posting(i);
                     int gy = static_cast<int>((static_cast<std::int64_t>(p.lat_micro) - min_lat_micro) * kGridN / lat_span);
                     int gx = static_cast<int>((static_cast<std::int64_t>(p.lon_micro) - min_lon_micro) * kGridN / lon_span);
                     gy = std::clamp(gy, 0, kGridN - 1);
                     gx = std::clamp(gx, 0, kGridN - 1);
-                    buckets[static_cast<std::size_t>(gy * kGridN + gx)].push_back(p);
+                    bucket_idxs[static_cast<std::size_t>(gy * kGridN + gx)].push_back(static_cast<std::uint32_t>(i));
                 }
                 std::vector<NearbyCellSpan> cells;
+                std::vector<SpellerPosting> cell_posts;
                 for (int gy = 0; gy < kGridN; ++gy) {
                     for (int gx = 0; gx < kGridN; ++gx) {
-                        const auto& b = buckets[static_cast<std::size_t>(gy * kGridN + gx)];
+                        auto& b = bucket_idxs[static_cast<std::size_t>(gy * kGridN + gx)];
                         if (b.empty()) continue;
+                        cell_posts.clear();
+                        cell_posts.reserve(b.size());
+                        for (std::uint32_t local_i : b) {
+                            cell_posts.push_back(get_posting(local_i));
+                        }
+                        std::vector<std::uint32_t>().swap(b);
                         require_u32(cursor, "nearbyCellOffset");
-                        const std::uint64_t blen = write_auto_trie_block(out, b, true);
+                        const std::uint64_t blen = write_auto_trie_block(out, cell_posts, true);
                         require_u32(cursor + blen, "nearbyCellEnd");
                         const std::int32_t clat = min_lat_micro + static_cast<std::int32_t>(lat_span * (2 * gy + 1) / (2 * kGridN));
                         const std::int32_t clon = min_lon_micro + static_cast<std::int32_t>(lon_span * (2 * gx + 1) / (2 * kGridN));
@@ -3091,7 +3106,9 @@ NearbyBuildResult build_nearby_speller_to_file(
                 return cells;
             };
 
-            res.root_cells = write_spatial_postings(all_postings);
+            res.root_cells = write_spatial_postings_range(
+                all_postings.size(),
+                [&](std::size_t i) -> const SpellerPosting& { return all_postings[i]; });
 
             // Shared empty trie block for categories with 0 POIs
             require_u32(cursor, "nearbyEmptyOffset");
@@ -3102,11 +3119,15 @@ NearbyBuildResult build_nearby_speller_to_file(
             const NearbyCellSpan empty_span{mid_lat, mid_lon, static_cast<std::uint32_t>(cursor), static_cast<std::uint32_t>(empty_len)};
             cursor += empty_len;
 
-            for (const auto& [cid, posts] : by_category) {
-                if (posts.empty()) {
+            for (const auto& [cid, idxs] : by_category) {
+                if (idxs.empty()) {
                     res.category_cells.emplace(cid, std::vector<NearbyCellSpan>{empty_span});
                 } else {
-                    res.category_cells.emplace(cid, write_spatial_postings(posts));
+                    res.category_cells.emplace(
+                        cid,
+                        write_spatial_postings_range(
+                            idxs.size(),
+                            [&](std::size_t i) -> const SpellerPosting& { return all_postings[idxs[i]]; }));
                 }
             }
         }
@@ -3193,7 +3214,6 @@ PoiCompiler::Summary PoiCompiler::compile(
     const std::int32_t e_micro = max_lon_e5 * 10;
 
     std::vector<PoiInput> master_inputs;
-    std::vector<std::string> all_names;
     std::vector<PoiRecord> bucket_pois;
     for (int b = 0; b < osm_data.summary.num_buckets; ++b) {
         bucket_pois.clear();
@@ -3226,7 +3246,6 @@ PoiCompiler::Summary PoiCompiler::compile(
                 addr_text = street;
             }
 
-            all_names.push_back(clean_name);
             master_inputs.push_back({
                 idx,
                 p.lat_e5 * 10,
@@ -3243,7 +3262,7 @@ PoiCompiler::Summary PoiCompiler::compile(
     }
 
     const std::uint32_t poi_count = static_cast<std::uint32_t>(master_inputs.size());
-    BuiltDict dict = build_poi_dict(all_names);
+    BuiltDict dict = build_poi_dict_from(master_inputs);
     write_bytes_to_file(tmdb_dir / profile.poi_dict_filename(), dict.bytes);
     write_bytes_to_file(tmdb_dir / profile.category_tree_filename(), build_category_tree(profile));
 
@@ -3251,6 +3270,12 @@ PoiCompiler::Summary PoiCompiler::compile(
     const std::vector<std::uint32_t> assigned_keys = build_master_pf_tmdb_to_file(
         master_path, profile, fallback_country, fallback_state,
         s_micro, w_micro, n_micro, e_micro, master_inputs);
+
+    for (auto& inp : master_inputs) {
+        std::string().swap(inp.address_text);
+        std::string().swap(inp.entry_road_name);
+        std::string().swap(inp.city);
+    }
 
     const std::string instate_entry = profile.instate_speller_filename();
     const std::string nearby_entry = profile.nearby_speller_filename();
@@ -3281,11 +3306,14 @@ PoiCompiler::Summary PoiCompiler::compile(
         }
         build_instate_speller_to_file(instate_entry, grouped, tmdb_dir / instate_entry);
     }
+    for (auto& inp : master_inputs) {
+        std::string().swap(inp.scope);
+    }
 
     // 2. Nearby speller
     NearbyBuildResult nearby_res;
     {
-        std::map<int, std::vector<SpellerPosting>> by_cat;
+        std::map<int, std::vector<std::uint32_t>> by_cat;
         for (const auto& leaf : standard_categories()) {
             by_cat[leaf.id];
         }
@@ -3301,21 +3329,24 @@ PoiCompiler::Summary PoiCompiler::compile(
             all_nearby.reserve(poi_count);
             for (std::size_t i = 0; i < poi_count; ++i) {
                 const auto& input = master_inputs[i];
-                SpellerPosting sp{
+                const std::uint32_t idx32 = static_cast<std::uint32_t>(i);
+                by_cat[input.category_id].push_back(idx32);
+                for (int anc : ancestor_groups_for_category_id(input.category_id)) {
+                    by_cat[anc].push_back(idx32);
+                }
+                all_nearby.push_back({
                     encode_upper_compact(dict.sym_by_cp, input.name),
                     assigned_keys[i],
                     input.lon_micro,
                     input.lat_micro
-                };
-                by_cat[input.category_id].push_back(sp);
-                for (int anc : ancestor_groups_for_category_id(input.category_id)) {
-                    by_cat[anc].push_back(sp);
-                }
-                all_nearby.push_back(std::move(sp));
+                });
             }
             nearby_res = build_nearby_speller_to_file(
                 nearby_entry, tmdb_dir / nearby_entry, all_nearby, by_cat, s_micro, w_micro, n_micro, e_micro);
         }
+    }
+    for (auto& inp : master_inputs) {
+        std::string().swap(inp.name);
     }
 
     // 3. Phone speller
