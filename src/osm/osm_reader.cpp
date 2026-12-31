@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -113,6 +114,98 @@ double ring_abs_area(const std::vector<FixedPoint>& ring) {
     }
     return std::abs(area) * 0.5;
 }
+
+// ============================================================================
+// Open-addressed flat hash map for routable node degrees (16B/slot, zero heap nodes)
+// ============================================================================
+
+class FlatNodeDegreeMap {
+public:
+    static constexpr std::int64_t kEmptyKey = std::numeric_limits<std::int64_t>::min();
+
+    void increment(std::int64_t key) {
+        if (key == kEmptyKey) return;
+        if (size_ >= max_load_) {
+            rehash(table_.empty() ? 1024 : table_.size() * 2);
+        }
+        const std::size_t mask = table_.size() - 1;
+        std::size_t idx = hash_key(key) & mask;
+        for (;;) {
+            Entry& e = table_[idx];
+            if (e.key == key) {
+                ++e.deg;
+                return;
+            }
+            if (e.key == kEmptyKey) {
+                e.key = key;
+                e.deg = 1;
+                ++size_;
+                return;
+            }
+            idx = (idx + 1) & mask;
+        }
+    }
+
+    std::uint32_t get(std::int64_t key) const noexcept {
+        if (table_.empty() || key == kEmptyKey) return 0;
+        const std::size_t mask = table_.size() - 1;
+        std::size_t idx = hash_key(key) & mask;
+        for (;;) {
+            const Entry& e = table_[idx];
+            if (e.key == key) return e.deg;
+            if (e.key == kEmptyKey) return 0;
+            idx = (idx + 1) & mask;
+        }
+    }
+
+    void clear() noexcept {
+        std::vector<Entry>().swap(table_);
+        size_ = 0;
+        max_load_ = 0;
+    }
+
+    void swap(FlatNodeDegreeMap& other) noexcept {
+        table_.swap(other.table_);
+        std::swap(size_, other.size_);
+        std::swap(max_load_, other.max_load_);
+    }
+
+private:
+    struct Entry {
+        std::int64_t key = kEmptyKey;
+        std::uint32_t deg = 0;
+    };
+    static_assert(sizeof(Entry) == 16, "FlatNodeDegreeMap::Entry must be 16 bytes");
+
+    static std::size_t hash_key(std::int64_t key) noexcept {
+        std::uint64_t x = static_cast<std::uint64_t>(key);
+        x ^= x >> 30;
+        x *= 0xbf58476d1ce4e5b9ULL;
+        x ^= x >> 27;
+        x *= 0x94d049bb133111ebULL;
+        x ^= x >> 31;
+        return static_cast<std::size_t>(x);
+    }
+
+    void rehash(std::size_t new_cap) {
+        std::vector<Entry> next(new_cap);
+        const std::size_t mask = new_cap - 1;
+        for (const Entry& e : table_) {
+            if (e.key == kEmptyKey) continue;
+            std::size_t idx = hash_key(e.key) & mask;
+            while (next[idx].key != kEmptyKey) {
+                idx = (idx + 1) & mask;
+            }
+            next[idx] = e;
+        }
+        table_.swap(next);
+        max_load_ = (new_cap * 65) / 100;
+    }
+
+    std::vector<Entry> table_;
+    std::size_t size_ = 0;
+    std::size_t max_load_ = 0;
+};
 
 // ============================================================================
 // File-backed mmap NodeCoordStore (~16B/node on disk, bounded RAM, O(log block) lookup)
@@ -1728,7 +1821,7 @@ OsmReader::Result OsmReader::read_pbf(const CompileConfig& cfg, const RegionProf
     // Pass 2: Ways
     // ------------------------------------------------------------------------
     std::unordered_map<std::int64_t, std::vector<FixedPoint>> relation_way_polylines;
-    std::unordered_map<std::int64_t, std::uint32_t> routable_node_degree;
+    FlatNodeDegreeMap routable_node_degree;
     std::ofstream routable_tmp_out(routable_tmp_path, std::ios::binary | std::ios::trunc);
 
     struct Pass2Handler : public osmium::handler::Handler {
@@ -1738,7 +1831,7 @@ OsmReader::Result OsmReader::read_pbf(const CompileConfig& cfg, const RegionProf
         TileSpillWriter& minimap_spiller;
         const std::unordered_set<std::int64_t>& relation_way_ids;
         std::unordered_map<std::int64_t, std::vector<FixedPoint>>& relation_way_polylines;
-        std::unordered_map<std::int64_t, std::uint32_t>& routable_node_degree;
+        FlatNodeDegreeMap& routable_node_degree;
         std::ofstream& routable_tmp_out;
         std::function<void(std::int64_t, std::int32_t, std::int32_t, const TagMap&)> emit_addr;
         std::function<void(std::int64_t, std::int32_t, std::int32_t, const TagMap&)> emit_poi;
@@ -1747,7 +1840,7 @@ OsmReader::Result OsmReader::read_pbf(const CompileConfig& cfg, const RegionProf
             const MmapNodeStore& ns, const RegionProfile& prof, OsmDatasetSummary& sum,
             TileSpillWriter& ms, const std::unordered_set<std::int64_t>& rwi,
             std::unordered_map<std::int64_t, std::vector<FixedPoint>>& rwp,
-            std::unordered_map<std::int64_t, std::uint32_t>& rnd,
+            FlatNodeDegreeMap& rnd,
             std::ofstream& rto,
             std::function<void(std::int64_t, std::int32_t, std::int32_t, const TagMap&)> ea,
             std::function<void(std::int64_t, std::int32_t, std::int32_t, const TagMap&)> ep)
@@ -1840,7 +1933,7 @@ OsmReader::Result OsmReader::read_pbf(const CompileConfig& cfg, const RegionProf
 
             if (cls.routable) {
                 for (std::int64_t nid : kept_nids) {
-                    ++routable_node_degree[nid];
+                    routable_node_degree.increment(nid);
                 }
                 write_pod(routable_tmp_out, w.id());
                 write_pod(routable_tmp_out, cls.attr_b0);
@@ -2194,8 +2287,7 @@ OsmReader::Result OsmReader::read_pbf(const CompileConfig& cfg, const RegionProf
             split_idx.push_back(0);
             for (std::size_t i = 1; i + 1 < ncnt; ++i) {
                 std::int64_t nid = nids[i];
-                auto deg_it = routable_node_degree.find(nid);
-                bool is_junc = (deg_it != routable_node_degree.end() && deg_it->second >= 2);
+                bool is_junc = (routable_node_degree.get(nid) >= 2);
                 if (is_junc || restriction_via_nodes.find(nid) != restriction_via_nodes.end()) {
                     split_idx.push_back(i);
                 }
@@ -2247,7 +2339,7 @@ OsmReader::Result OsmReader::read_pbf(const CompileConfig& cfg, const RegionProf
         }
     }
     std::filesystem::remove(routable_tmp_path, ec);
-    std::unordered_map<std::int64_t, std::uint32_t>().swap(routable_node_degree);
+    routable_node_degree.clear();
     std::unordered_map<std::int64_t, std::string>().swap(way_route_refs);
 
     road_spiller.flush();
