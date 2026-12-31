@@ -9,17 +9,21 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <limits>
 #include <map>
+#include <mutex>
 #include <queue>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -4279,10 +4283,36 @@ LmoreCompiler::Result LmoreCompiler::build_to_directory(
     }
 
     // Emit base cells (data.binary0)
-    std::vector<int> cell_owned_edges;
-    std::vector<int> edge_attr_frame_offsets;
-    for (const auto& cell : base_cells) {
-        cell_owned_edges.clear();
+    struct DeferredCachedBody {
+        std::size_t node_ord = 0;
+        std::size_t owned_ord = 0;
+        int owner_b = 0;
+        int opp_b = 0;
+        int target_ord = 0;
+        bool has_delta = false;
+        std::int32_t delta = 0;
+        std::array<std::uint8_t, 4> tuple4{};
+        int len_m = 0;
+        int attr_prefix = 0;
+        const std::vector<TailEntry>* tails = nullptr;
+        std::vector<std::uint8_t> cached_shape;
+    };
+    struct BaseCellBuildResult {
+        std::vector<std::uint8_t> attr_zlib;
+        std::vector<std::uint8_t> shapes_rec;
+        std::vector<std::uint8_t> shard_bytes;
+        std::unordered_map<std::uint64_t, int> cross_cell_attr_prefix;
+        std::vector<ShardNodeSpec> shard_nodes;
+        std::vector<DeferredCachedBody> deferred_bodies;
+        int base_cutoff = 0;
+        bool has_deferred = false;
+    };
+
+    auto build_one_base_cell = [&](std::size_t ci) -> BaseCellBuildResult {
+        const auto& cell = base_cells[ci];
+        BaseCellBuildResult out;
+
+        std::vector<int> cell_owned_edges;
         for (int node_idx : cell.node_indices) {
             int hs = edge_cache.node_owned_head[node_idx];
             int he = edge_cache.node_owned_head[node_idx + 1];
@@ -4305,25 +4335,25 @@ LmoreCompiler::Result LmoreCompiler::build_to_directory(
                 }
             }
         }
-        auto attr_zlib = build_cell_attribute_record(
-            cell_owned_edges, extra_ptr, cell_segs, cell.record_idx,
-            edge_attr_frame_offsets, base_edge_attr_prefix, cross_cell_attr_prefix,
-            house_ranges, profile, cfg, common_data, huff_tables);
-        std::uint64_t attr_off = shapes_attr_out.position();
-        shapes_attr_out.write_vec(attr_zlib);
 
-        const auto* nb_ptr = nonbase_shapes_by_cell[cell.record_idx].empty() ? nullptr : &nonbase_shapes_by_cell[cell.record_idx];
-        auto shapes_rec = build_cell_shapes_points_record(
+        std::vector<int> edge_attr_frame_offsets;
+        out.attr_zlib = build_cell_attribute_record(
+            cell_owned_edges, extra_ptr, cell_segs, cell.record_idx,
+            edge_attr_frame_offsets, base_edge_attr_prefix, out.cross_cell_attr_prefix,
+            house_ranges, profile, cfg, common_data, huff_tables);
+
+        const auto* nb_ptr = nonbase_shapes_by_cell[cell.record_idx].empty()
+            ? nullptr : &nonbase_shapes_by_cell[cell.record_idx];
+        out.shapes_rec = build_cell_shapes_points_record(
             cell, cell_owned_edges, edge_attr_frame_offsets, cell_segs, edge_cache,
-            nb_ptr, &base_edge_attr_prefix, &cross_cell_attr_prefix);
-        std::uint64_t shapes_off = shapes_pts_out.position();
-        shapes_pts_out.write_vec(shapes_rec);
+            nb_ptr, &base_edge_attr_prefix, &out.cross_cell_attr_prefix);
 
         int base_cutoff = 0;
         for (int node_idx : cell.node_indices) {
             if (promoted_base_nodes[node_idx] && base_cutoff < 255) ++base_cutoff;
             else break;
         }
+        out.base_cutoff = base_cutoff;
 
         std::vector<ShardNodeSpec> shard_nodes;
         shard_nodes.reserve(cell.node_indices.size());
@@ -4360,14 +4390,28 @@ LmoreCompiler::Result LmoreCompiler::build_to_directory(
                 auto tuple4 = edge_cache.to_tuple4(ei, tails != nullptr && !tails->empty());
 
                 bool has_len_ext = (len_m > 9999);
-                std::uint64_t cached_off = 0;
                 if (has_len_ext) {
-                    cached_off = cached_shape_out.position();
-                    cached_shape_out.write_vec(encode_cached_shape(pts, len_m));
+                    out.has_deferred = true;
+                    out.deferred_bodies.push_back(DeferredCachedBody{
+                        local_ord,
+                        static_cast<std::size_t>(own_idx),
+                        owner_b,
+                        opp_b,
+                        target_ord,
+                        has_delta,
+                        delta,
+                        tuple4,
+                        len_m,
+                        attr_prefix,
+                        tails,
+                        encode_cached_shape(pts, len_m)
+                    });
+                    sn.owned_bodies.emplace_back();
+                } else {
+                    sn.owned_bodies.push_back(encode_uncompressed_body(
+                        owner_b, opp_b, target_ord, has_delta, delta, tuple4,
+                        huff_tables[3], len_m, attr_prefix, false, 0, tails));
                 }
-                sn.owned_bodies.push_back(encode_uncompressed_body(
-                    owner_b, opp_b, target_ord, has_delta, delta, tuple4,
-                    huff_tables[3], len_m, attr_prefix, has_len_ext, cached_off, tails));
                 sn.owned_flags.push_back(0);
                 base_edge_owned_ord[ei] = own_idx;
                 edge_placements[ei] = {
@@ -4415,14 +4459,83 @@ LmoreCompiler::Result LmoreCompiler::build_to_directory(
             shard_nodes.push_back(std::move(sn));
         }
 
-        auto shard_bytes = encode_shard(false, 0, 0, 0, base_cutoff, shard_nodes);
-        std::uint64_t data_off = data0_out.position();
-        data0_out.write_vec(shard_bytes);
-        write_second_index_row(
-            second_idx_out, cell.code.low, cell.code.high,
-            data_off, shard_bytes.size(),
-            shapes_off, shapes_rec.size(),
-            attr_off, attr_zlib.size());
+        if (!out.has_deferred) {
+            out.shard_bytes = encode_shard(false, 0, 0, 0, base_cutoff, shard_nodes);
+        } else {
+            out.shard_nodes = std::move(shard_nodes);
+        }
+        return out;
+    };
+
+    const std::size_t num_cells = base_cells.size();
+    const int num_threads = (num_cells == 0)
+        ? 0
+        : std::min<int>(cfg.threads > 0 ? cfg.threads : 4, static_cast<int>(num_cells));
+    constexpr std::size_t kCellBatchSize = 512;
+
+    for (std::size_t batch_start = 0; batch_start < num_cells; batch_start += kCellBatchSize) {
+        const std::size_t batch_end = std::min(num_cells, batch_start + kCellBatchSize);
+        const std::size_t batch_count = batch_end - batch_start;
+        std::vector<BaseCellBuildResult> batch_results(batch_count);
+
+        if (num_threads <= 1) {
+            for (std::size_t i = 0; i < batch_count; ++i) {
+                batch_results[i] = build_one_base_cell(batch_start + i);
+            }
+        } else {
+            std::atomic<std::size_t> next_idx{0};
+            std::exception_ptr first_err;
+            std::mutex err_mu;
+            std::vector<std::thread> workers;
+            workers.reserve(static_cast<std::size_t>(num_threads));
+            for (int t = 0; t < num_threads; ++t) {
+                workers.emplace_back([&]() {
+                    try {
+                        while (true) {
+                            std::size_t i = next_idx.fetch_add(1, std::memory_order_relaxed);
+                            if (i >= batch_count) break;
+                            batch_results[i] = build_one_base_cell(batch_start + i);
+                        }
+                    } catch (...) {
+                        std::lock_guard<std::mutex> lk(err_mu);
+                        if (!first_err) first_err = std::current_exception();
+                    }
+                });
+            }
+            for (auto& w : workers) w.join();
+            if (first_err) std::rethrow_exception(first_err);
+        }
+
+        for (std::size_t i = 0; i < batch_count; ++i) {
+            const auto& cell = base_cells[batch_start + i];
+            auto& res = batch_results[i];
+            for (const auto& [k, v] : res.cross_cell_attr_prefix) {
+                cross_cell_attr_prefix[k] = v;
+            }
+            std::uint64_t attr_off = shapes_attr_out.position();
+            shapes_attr_out.write_vec(res.attr_zlib);
+            std::uint64_t shapes_off = shapes_pts_out.position();
+            shapes_pts_out.write_vec(res.shapes_rec);
+
+            if (res.has_deferred) {
+                for (const auto& db : res.deferred_bodies) {
+                    std::uint64_t cached_off = cached_shape_out.position();
+                    cached_shape_out.write_vec(db.cached_shape);
+                    res.shard_nodes[db.node_ord].owned_bodies[db.owned_ord] = encode_uncompressed_body(
+                        db.owner_b, db.opp_b, db.target_ord, db.has_delta, db.delta, db.tuple4,
+                        huff_tables[3], db.len_m, db.attr_prefix, true, cached_off, db.tails);
+                }
+                res.shard_bytes = encode_shard(false, 0, 0, 0, res.base_cutoff, res.shard_nodes);
+            }
+
+            std::uint64_t data_off = data0_out.position();
+            data0_out.write_vec(res.shard_bytes);
+            write_second_index_row(
+                second_idx_out, cell.code.low, cell.code.high,
+                data_off, res.shard_bytes.size(),
+                shapes_off, res.shapes_rec.size(),
+                attr_off, res.attr_zlib.size());
+        }
     }
 
     // Emit non-base CH levels 1..5
