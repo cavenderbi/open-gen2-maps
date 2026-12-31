@@ -21,7 +21,9 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <optional>
 #include <stdexcept>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -32,15 +34,15 @@ namespace {
 constexpr int kPlaceFallbackMaxDistE5 = 15000;
 constexpr std::int32_t kGridCellSizeE5 = 50000; // 0.5 deg
 
-std::string trim_str(const std::string& s) {
+std::string trim_str(std::string_view s) {
     std::size_t a = 0;
     while (a < s.size() && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
     std::size_t b = s.size();
     while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
-    return s.substr(a, b - a);
+    return std::string(s.substr(a, b - a));
 }
 
-std::string collapse_spaces(const std::string& s) {
+std::string collapse_spaces(std::string_view s) {
     std::string t = trim_str(s);
     if (t.empty()) return "";
     std::string out;
@@ -60,7 +62,8 @@ std::string collapse_spaces(const std::string& s) {
     return out;
 }
 
-std::string to_upper_ascii(std::string s) {
+std::string to_upper_ascii(std::string_view sv) {
+    std::string s(sv);
     for (char& c : s) {
         c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
     }
@@ -425,23 +428,51 @@ TagMap extract_tags(const osmium::TagList& tl) {
     return m;
 }
 
-const std::string& get_tag_or_empty(const TagMap& tags, const char* key) {
-    static const std::string kEmpty;
-    auto it = tags.find(key);
-    return it == tags.end() ? kEmpty : it->second;
+std::optional<std::string_view> find_tag(const osmium::TagList& tl, std::string_view key) {
+    for (const auto& t : tl) {
+        if (std::string_view(t.key()) == key) {
+            return std::string_view(t.value());
+        }
+    }
+    return std::nullopt;
 }
 
-std::string first_non_empty(const TagMap& tags, const char* k1, const char* k2) {
-    const std::string& v1 = get_tag_or_empty(tags, k1);
+[[maybe_unused]] bool has_tag(const osmium::TagList& tl, std::string_view key) {
+    for (const auto& t : tl) {
+        if (std::string_view(t.key()) == key) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string_view get_tag_or_empty(const osmium::TagList& tl, std::string_view key) {
+    for (const auto& t : tl) {
+        if (std::string_view(t.key()) == key) {
+            return std::string_view(t.value());
+        }
+    }
+    return {};
+}
+
+std::string_view get_tag_or_empty(const TagMap& tags, const char* key) {
+    auto it = tags.find(key);
+    return it == tags.end() ? std::string_view{} : std::string_view(it->second);
+}
+
+template <typename TagContainer>
+std::string_view first_non_empty(const TagContainer& tags, const char* k1, const char* k2) {
+    std::string_view v1 = get_tag_or_empty(tags, k1);
     if (!v1.empty()) return v1;
     return get_tag_or_empty(tags, k2);
 }
 
-int area_style(const TagMap& tags) {
-    const std::string& natural = get_tag_or_empty(tags, "natural");
-    const std::string& waterway = get_tag_or_empty(tags, "waterway");
-    const std::string& landuse = get_tag_or_empty(tags, "landuse");
-    const std::string& leisure = get_tag_or_empty(tags, "leisure");
+template <typename TagContainer>
+int area_style(const TagContainer& tags) {
+    std::string_view natural = get_tag_or_empty(tags, "natural");
+    std::string_view waterway = get_tag_or_empty(tags, "waterway");
+    std::string_view landuse = get_tag_or_empty(tags, "landuse");
+    std::string_view leisure = get_tag_or_empty(tags, "leisure");
     if (natural == "water" || waterway == "riverbank" || waterway == "water" || landuse == "reservoir") {
         return 93;
     }
@@ -449,14 +480,14 @@ int area_style(const TagMap& tags) {
         landuse == "meadow" || leisure == "park" || leisure == "garden" || leisure == "golf_course") {
         return 103;
     }
-    const std::string& building = get_tag_or_empty(tags, "building");
+    std::string_view building = get_tag_or_empty(tags, "building");
     if (!building.empty() && building != "no") {
         return 177;
     }
     return -1;
 }
 
-int minimap_road_style(const std::string& hw) {
+int minimap_road_style(std::string_view hw) {
     if (hw == "motorway") return 0;
     if (hw == "trunk") return 1;
     if (hw == "motorway_link" || hw == "trunk_link") return 2;
@@ -468,7 +499,7 @@ int minimap_road_style(const std::string& hw) {
     return -1;
 }
 
-int place_minimap_style(const std::string& place) {
+int place_minimap_style(std::string_view place) {
     if (place == "city") return 68;
     if (place == "town") return 69;
     if (place == "suburb") return 71;
@@ -476,7 +507,7 @@ int place_minimap_style(const std::string& place) {
     return -1;
 }
 
-int place_fallback_rank(const std::string& place) {
+int place_fallback_rank(std::string_view place) {
     if (place == "city") return 0;
     if (place == "town") return 1;
     if (place == "village") return 2;
@@ -485,18 +516,19 @@ int place_fallback_rank(const std::string& place) {
     return -1;
 }
 
-bool is_non_navigable_poi_val(const std::string& v) {
+bool is_non_navigable_poi_val(std::string_view v) {
     return v == "bench" || v == "waste_basket" || v == "recycling" || v == "vending_machine" ||
            v == "post_box" || v == "bicycle_parking" || v == "drinking_water" ||
            v == "picnic_table" || v == "bbq" || v == "clock" || v == "dog_bin" || v == "hunting_stand";
 }
 
-bool detect_poi_category(const TagMap& tags, std::string& cat_key, std::string& cat_val) {
-    const std::string& amenity = get_tag_or_empty(tags, "amenity");
+template <typename TagContainer>
+bool detect_poi_category(const TagContainer& tags, std::string& cat_key, std::string& cat_val) {
+    std::string_view amenity = get_tag_or_empty(tags, "amenity");
     if (!amenity.empty() && is_non_navigable_poi_val(amenity)) {
         return false;
     }
-    const std::string& leisure = get_tag_or_empty(tags, "leisure");
+    std::string_view leisure = get_tag_or_empty(tags, "leisure");
     if (!leisure.empty() && is_non_navigable_poi_val(leisure)) {
         return false;
     }
@@ -504,29 +536,29 @@ bool detect_poi_category(const TagMap& tags, std::string& cat_key, std::string& 
         "amenity", "shop", "tourism", "leisure", "historic", "healthcare", "office", "craft"
     };
     for (const char* k : kPoiKeys) {
-        const std::string& v = get_tag_or_empty(tags, k);
+        std::string_view v = get_tag_or_empty(tags, k);
         if (!v.empty()) {
             cat_key = k;
-            cat_val = v;
+            cat_val = std::string(v);
             return true;
         }
     }
-    const std::string& aeroway = get_tag_or_empty(tags, "aeroway");
+    std::string_view aeroway = get_tag_or_empty(tags, "aeroway");
     if (aeroway == "aerodrome") {
         cat_key = "aeroway";
-        cat_val = aeroway;
+        cat_val = std::string(aeroway);
         return true;
     }
-    const std::string& railway = get_tag_or_empty(tags, "railway");
+    std::string_view railway = get_tag_or_empty(tags, "railway");
     if (railway == "station" || railway == "subway_entrance" || railway == "halt") {
         cat_key = "railway";
-        cat_val = railway;
+        cat_val = std::string(railway);
         return true;
     }
-    const std::string& highway = get_tag_or_empty(tags, "highway");
+    std::string_view highway = get_tag_or_empty(tags, "highway");
     if (highway == "rest_area" || highway == "services") {
         cat_key = "highway";
-        cat_val = highway;
+        cat_val = std::string(highway);
         return true;
     }
     if (get_tag_or_empty(tags, "natural") == "beach") {
@@ -547,7 +579,7 @@ bool detect_poi_category(const TagMap& tags, std::string& cat_key, std::string& 
     return false;
 }
 
-int parse_house_number(const std::string& raw) {
+int parse_house_number(std::string_view raw) {
     std::string s = trim_str(raw);
     if (s.empty()) return -1;
     std::size_t i = 0;
@@ -563,7 +595,7 @@ int parse_house_number(const std::string& raw) {
     }
 }
 
-bool is_digits(const std::string& s, std::size_t off, std::size_t len) {
+bool is_digits(std::string_view s, std::size_t off, std::size_t len) {
     if (off + len > s.size()) return false;
     for (std::size_t i = 0; i < len; ++i) {
         if (!std::isdigit(static_cast<unsigned char>(s[off + i]))) return false;
@@ -571,7 +603,7 @@ bool is_digits(const std::string& s, std::size_t off, std::size_t len) {
     return true;
 }
 
-std::string normalize_postcode(const std::string& raw, const std::string& norm_country) {
+std::string normalize_postcode(std::string_view raw, const std::string& norm_country) {
     std::string s = to_upper_ascii(trim_str(raw));
     if (s.empty()) return "";
     if (norm_country == "USA") {
@@ -592,25 +624,25 @@ std::string normalize_postcode(const std::string& raw, const std::string& norm_c
     return s;
 }
 
-std::string normalize_postcode_list(const std::string& raw, const std::string& norm_country) {
+std::string normalize_postcode_list(std::string_view raw, const std::string& norm_country) {
     if (raw.empty()) return "";
     std::string out;
     std::size_t start = 0;
     while (start <= raw.size()) {
         std::size_t semi = raw.find(';', start);
-        std::string tok = (semi == std::string::npos) ? raw.substr(start) : raw.substr(start, semi - start);
+        std::string_view tok = (semi == std::string_view::npos) ? raw.substr(start) : raw.substr(start, semi - start);
         std::string norm = normalize_postcode(tok, norm_country);
         if (!norm.empty()) {
             if (!out.empty()) out.push_back(';');
             out += norm;
         }
-        if (semi == std::string::npos) break;
+        if (semi == std::string_view::npos) break;
         start = semi + 1;
     }
     return out;
 }
 
-std::string normalize_route_relation_ref(const std::string& network, const std::string& ref) {
+std::string normalize_route_relation_ref(std::string_view network, std::string_view ref) {
     std::string r = trim_str(ref);
     if (r.empty()) return "";
     std::string net_up = to_upper_ascii(network);
@@ -630,19 +662,20 @@ std::string normalize_route_relation_ref(const std::string& network, const std::
     return r;
 }
 
-std::string first_semicolon_token(const std::string& raw) {
+std::string first_semicolon_token(std::string_view raw) {
     std::size_t start = 0;
     while (start <= raw.size()) {
         std::size_t semi = raw.find(';', start);
-        std::string part = trim_str((semi == std::string::npos) ? raw.substr(start) : raw.substr(start, semi - start));
+        std::string part = trim_str((semi == std::string_view::npos) ? raw.substr(start) : raw.substr(start, semi - start));
         if (!part.empty()) return part;
-        if (semi == std::string::npos) break;
+        if (semi == std::string_view::npos) break;
         start = semi + 1;
     }
     return "";
 }
 
-std::string resolve_link_ref(const TagMap& tags) {
+template <typename TagContainer>
+std::string resolve_link_ref(const TagContainer& tags) {
     std::string dest = first_semicolon_token(get_tag_or_empty(tags, "destination"));
     std::string dest_ref = first_semicolon_token(get_tag_or_empty(tags, "destination:ref"));
     if (!dest.empty() && !dest_ref.empty()) {
@@ -1505,6 +1538,335 @@ std::size_t ingest_openaddresses_with_spiller(
     return added;
 }
 
+template <typename EmitAddrFn, typename EmitPoiFn>
+struct Pass1Handler : public osmium::handler::Handler {
+    MmapNodeStore& node_store;
+    OsmDatasetSummary& summary;
+    AdminSpatialIndex& admin_index;
+    TileSpillWriter& minimap_spiller;
+    std::vector<TurnRestriction>& turn_restrictions;
+    std::unordered_map<std::int64_t, std::string>& way_route_refs;
+    std::unordered_set<std::int64_t>& relation_way_ids;
+    std::unordered_set<std::int64_t>& restriction_via_nodes;
+    std::ofstream& rel_tmp_out;
+    const EmitAddrFn& emit_addr;
+    const EmitPoiFn& emit_poi;
+
+    Pass1Handler(
+        MmapNodeStore& ns, OsmDatasetSummary& sum, AdminSpatialIndex& ai,
+        TileSpillWriter& ms, std::vector<TurnRestriction>& tr,
+        std::unordered_map<std::int64_t, std::string>& wrr,
+        std::unordered_set<std::int64_t>& rwi,
+        std::unordered_set<std::int64_t>& rvn,
+        std::ofstream& rto,
+        const EmitAddrFn& ea,
+        const EmitPoiFn& ep)
+        : node_store(ns), summary(sum), admin_index(ai), minimap_spiller(ms),
+          turn_restrictions(tr), way_route_refs(wrr), relation_way_ids(rwi),
+          restriction_via_nodes(rvn), rel_tmp_out(rto), emit_addr(ea), emit_poi(ep) {}
+
+    void node(const osmium::Node& n) {
+        if (!n.location().valid()) return;
+        std::int32_t lat_e5 = round_e5(n.location().lat());
+        std::int32_t lon_e5 = round_e5(n.location().lon());
+        ++summary.nodes_indexed;
+        node_store.put(n.id(), lat_e5, lon_e5);
+
+        const osmium::TagList& tags = n.tags();
+        if (tags.empty()) return;
+
+        std::string_view place = get_tag_or_empty(tags, "place");
+        if (!place.empty()) {
+            std::string label = RoutingSemantics::abbreviate_street_name(get_tag_or_empty(tags, "name"));
+            if (!label.empty()) {
+                int rank = place_fallback_rank(place);
+                if (rank >= 0) {
+                    admin_index.add_place_point(label, lat_e5, lon_e5, rank);
+                }
+                int style = place_minimap_style(place);
+                if (style >= 0) {
+                    MinimapFeature mf;
+                    mf.kind = 2;
+                    mf.layer_type = static_cast<std::uint8_t>(style);
+                    mf.name = label;
+                    mf.points.push_back(FixedPoint{lat_e5, lon_e5});
+                    minimap_spiller.write_minimap(QuadtreeCode::coarse_tile_id(lat_e5, lon_e5), mf);
+                    ++summary.minimap_features;
+                }
+            }
+        }
+        emit_poi(n.id(), lat_e5, lon_e5, tags);
+        emit_addr(n.id(), lat_e5, lon_e5, tags);
+    }
+
+    void relation(const osmium::Relation& r) {
+        const osmium::TagList& tags = r.tags();
+        if (tags.empty()) return;
+        std::string_view type = get_tag_or_empty(tags, "type");
+        if (type.empty()) return;
+
+        if (type == "route" && get_tag_or_empty(tags, "route") == "road") {
+            std::string rel_ref = normalize_route_relation_ref(
+                get_tag_or_empty(tags, "network"), get_tag_or_empty(tags, "ref"));
+            if (!rel_ref.empty()) {
+                for (const auto& m : r.members()) {
+                    if (m.type() == osmium::item_type::way) {
+                        auto& slot = way_route_refs[m.ref()];
+                        if (slot.empty()) {
+                            slot = rel_ref;
+                        } else if (slot.find(rel_ref) == std::string::npos) {
+                            slot += ";" + rel_ref;
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
+        if (type == "restriction" || type.rfind("restriction:", 0) == 0) {
+            std::string_view rtag = get_tag_or_empty(tags, "restriction");
+            if (rtag.empty()) {
+                for (const auto& kv : tags) {
+                    std::string_view k(kv.key());
+                    std::string_view v(kv.value());
+                    if (k.rfind("restriction:", 0) == 0 && !v.empty()) {
+                        rtag = v;
+                        break;
+                    }
+                }
+            }
+            if (rtag.empty()) return;
+
+            std::int64_t from_way = -1, to_way = -1, via_node = -1;
+            for (const auto& m : r.members()) {
+                std::string_view role(m.role());
+                if (role == "from" && m.type() == osmium::item_type::way && from_way < 0) {
+                    from_way = m.ref();
+                } else if (role == "to" && m.type() == osmium::item_type::way && to_way < 0) {
+                    to_way = m.ref();
+                } else if (role == "via" && m.type() == osmium::item_type::node && via_node < 0) {
+                    via_node = m.ref();
+                }
+            }
+            if (from_way >= 0 && to_way >= 0 && via_node >= 0) {
+                TurnRestriction tr;
+                tr.relation_id = r.id();
+                tr.from_way_id = from_way;
+                tr.via_node_id = via_node;
+                tr.to_way_id = to_way;
+                tr.is_only = (rtag.rfind("only_", 0) == 0);
+                turn_restrictions.push_back(tr);
+                ++summary.turn_restrictions;
+                restriction_via_nodes.insert(via_node);
+            }
+            return;
+        }
+
+        auto collect_rel = [&](std::uint8_t kind) {
+            RelRecord rec;
+            rec.id = r.id();
+            rec.tags = extract_tags(tags);
+            for (const auto& m : r.members()) {
+                char mt = '?';
+                if (m.type() == osmium::item_type::node) mt = 'n';
+                else if (m.type() == osmium::item_type::way) mt = 'w';
+                else if (m.type() == osmium::item_type::relation) mt = 'r';
+                if (mt != '?') {
+                    rec.members.push_back(RelMember{mt, m.ref(), m.role()});
+                    if (mt == 'w') {
+                        relation_way_ids.insert(m.ref());
+                    }
+                }
+            }
+            write_rel_record(rel_tmp_out, kind, rec);
+        };
+
+        std::string_view boundary = get_tag_or_empty(tags, "boundary");
+        std::string_view name = get_tag_or_empty(tags, "name");
+        if ((type == "boundary" || type == "multipolygon") && !name.empty() &&
+            (boundary == "administrative" || boundary == "census")) {
+            std::string_view al = get_tag_or_empty(tags, "admin_level");
+            if (boundary == "census" || al == "2" || al == "4" || al == "6" || al == "8") {
+                collect_rel(0);
+                return;
+            }
+        }
+
+        bool is_mp = (type == "multipolygon");
+        bool is_minimap = (is_mp && area_style(tags) >= 0) ||
+                          (type == "waterway" && get_tag_or_empty(tags, "waterway") == "river");
+        if (is_minimap) {
+            collect_rel(1);
+        }
+        if (is_mp && !get_tag_or_empty(tags, "addr:housenumber").empty() &&
+            !get_tag_or_empty(tags, "addr:street").empty()) {
+            collect_rel(3);
+        }
+        std::string dummy_k, dummy_v;
+        if (is_mp && detect_poi_category(tags, dummy_k, dummy_v) && !name.empty()) {
+            collect_rel(2);
+        }
+    }
+};
+
+template <typename EmitAddrFn, typename EmitPoiFn>
+struct Pass2Handler : public osmium::handler::Handler {
+    const MmapNodeStore& node_store;
+    const RegionProfile& profile;
+    OsmDatasetSummary& summary;
+    TileSpillWriter& minimap_spiller;
+    const std::unordered_set<std::int64_t>& relation_way_ids;
+    std::unordered_map<std::int64_t, std::vector<FixedPoint>>& relation_way_polylines;
+    FlatNodeDegreeMap& routable_node_degree;
+    std::ofstream& routable_tmp_out;
+    const EmitAddrFn& emit_addr;
+    const EmitPoiFn& emit_poi;
+
+    Pass2Handler(
+        const MmapNodeStore& ns, const RegionProfile& prof, OsmDatasetSummary& sum,
+        TileSpillWriter& ms, const std::unordered_set<std::int64_t>& rwi,
+        std::unordered_map<std::int64_t, std::vector<FixedPoint>>& rwp,
+        FlatNodeDegreeMap& rnd,
+        std::ofstream& rto,
+        const EmitAddrFn& ea,
+        const EmitPoiFn& ep)
+        : node_store(ns), profile(prof), summary(sum), minimap_spiller(ms),
+          relation_way_ids(rwi), relation_way_polylines(rwp), routable_node_degree(rnd),
+          routable_tmp_out(rto), emit_addr(ea), emit_poi(ep) {}
+
+    void way(const osmium::Way& w) {
+        ++summary.ways_scanned;
+        if (w.nodes().size() < 2) return;
+
+        const osmium::TagList& tags = w.tags();
+        std::string_view hw = get_tag_or_empty(tags, "highway");
+        std::string_view rail = get_tag_or_empty(tags, "railway");
+        std::string_view area_tag = get_tag_or_empty(tags, "area");
+
+        bool in_rel = (relation_way_ids.find(w.id()) != relation_way_ids.end());
+        int road_style = (area_tag != "yes") ? minimap_road_style(hw) : -1;
+        int a_style = area_style(tags);
+        bool minimap_rail = (rail == "rail" || rail == "light_rail");
+        RoutingSemantics::TagLookup tag_lookup{
+            &tags,
+            [](const void* ctx, std::string_view key) -> std::optional<std::string_view> {
+                return find_tag(*static_cast<const osmium::TagList*>(ctx), key);
+            }
+        };
+        RoutingSemantics::RoadClassification cls = RoutingSemantics::classify_way(profile, tag_lookup);
+        bool way_addr = !get_tag_or_empty(tags, "addr:housenumber").empty() &&
+                        !get_tag_or_empty(tags, "addr:street").empty();
+        std::string dummy_k, dummy_v;
+        bool way_poi = detect_poi_category(tags, dummy_k, dummy_v) &&
+                       !get_tag_or_empty(tags, "name").empty();
+
+        if (!in_rel && road_style < 0 && a_style < 0 && !minimap_rail &&
+            !cls.routable && !way_addr && !way_poi) {
+            return;
+        }
+
+        std::vector<FixedPoint> pts;
+        std::vector<std::int64_t> kept_nids;
+        pts.reserve(w.nodes().size());
+        kept_nids.reserve(w.nodes().size());
+
+        for (const auto& nr : w.nodes()) {
+            FixedPoint fp;
+            if (!node_store.get(nr.ref(), fp)) {
+                return; // missing node
+            }
+            if (pts.empty() || !fp_eq(pts.back(), fp)) {
+                pts.push_back(fp);
+                kept_nids.push_back(nr.ref());
+            }
+        }
+        if (pts.size() < 2) return;
+
+        if (way_addr || way_poi) {
+            FixedPoint c = centroid_of_points(pts);
+            if (way_addr) emit_addr(w.id(), c.lat_e5, c.lon_e5, tags);
+            if (way_poi) emit_poi(w.id(), c.lat_e5, c.lon_e5, tags);
+        }
+
+        if (in_rel) {
+            relation_way_polylines.emplace(w.id(), pts);
+        }
+
+        if (road_style >= 0 || minimap_rail || a_style >= 0) {
+            std::string label = RoutingSemantics::abbreviate_street_name(get_tag_or_empty(tags, "name"));
+            std::uint32_t tile_id = QuadtreeCode::coarse_tile_id(pts[0].lat_e5, pts[0].lon_e5);
+            if (road_style >= 0) {
+                MinimapFeature mf;
+                mf.kind = 1;
+                mf.layer_type = static_cast<std::uint8_t>(road_style);
+                mf.name = label;
+                mf.points = pts;
+                minimap_spiller.write_minimap(tile_id, mf);
+                ++summary.minimap_features;
+            } else if (minimap_rail) {
+                MinimapFeature mf;
+                mf.kind = 1;
+                mf.layer_type = 40;
+                mf.name = label;
+                mf.points = pts;
+                minimap_spiller.write_minimap(tile_id, mf);
+                ++summary.minimap_features;
+            }
+            if (a_style >= 0 && pts.size() >= 4 && fp_eq(pts.front(), pts.back())) {
+                MinimapFeature mf;
+                mf.kind = 0;
+                mf.layer_type = static_cast<std::uint8_t>(a_style);
+                mf.name = label;
+                mf.points = pts;
+                minimap_spiller.write_minimap(tile_id, mf);
+                ++summary.minimap_features;
+            }
+        }
+
+        if (cls.routable) {
+            for (std::int64_t nid : kept_nids) {
+                routable_node_degree.increment(nid);
+            }
+            write_pod(routable_tmp_out, w.id());
+            write_pod(routable_tmp_out, cls.attr_b0);
+            write_pod(routable_tmp_out, cls.attr_b1);
+            write_pod(routable_tmp_out, cls.attr_b2);
+            write_pod(routable_tmp_out, cls.speed_class);
+            write_pod(routable_tmp_out, cls.road_type);
+            write_pod(routable_tmp_out, cls.form_of_way);
+            write_pod(routable_tmp_out, cls.speed_limit_kph);
+            write_pod(routable_tmp_out, cls.lane_count);
+            write_pod(routable_tmp_out, cls.flags);
+
+            std::string name = RoutingSemantics::abbreviate_street_name(get_tag_or_empty(tags, "name"));
+            std::string ref = trim_str(get_tag_or_empty(tags, "ref"));
+            if (ref.empty() && hw.size() >= 5 && hw.compare(hw.size() - 5, 5, "_link") == 0) {
+                ref = resolve_link_ref(tags);
+            }
+            std::string city = collapse_spaces(first_non_empty(tags, "addr:city", "is_in:city"));
+            std::string state = trim_str(first_non_empty(tags, "addr:state", "is_in:state"));
+            std::string county = trim_str(first_non_empty(tags, "addr:county", "is_in:county"));
+            std::string country = RoutingSemantics::normalize_country_code(first_non_empty(tags, "addr:country", "is_in:country_code"));
+            std::string postcode = trim_str(first_non_empty(tags, "addr:postcode", "postal_code"));
+
+            write_str(routable_tmp_out, name);
+            write_str(routable_tmp_out, ref);
+            write_str(routable_tmp_out, country);
+            write_str(routable_tmp_out, state);
+            write_str(routable_tmp_out, county);
+            write_str(routable_tmp_out, city);
+            write_str(routable_tmp_out, postcode);
+
+            std::uint32_t ncnt = static_cast<std::uint32_t>(kept_nids.size());
+            write_pod(routable_tmp_out, ncnt);
+            routable_tmp_out.write(reinterpret_cast<const char*>(kept_nids.data()),
+                                   static_cast<std::streamsize>(ncnt * sizeof(std::int64_t)));
+            routable_tmp_out.write(reinterpret_cast<const char*>(pts.data()),
+                                   static_cast<std::streamsize>(ncnt * sizeof(FixedPoint)));
+        }
+    }
+};
+
 } // namespace
 
 std::string OsmReader::Result::road_bucket_path(int bucket) const {
@@ -1584,9 +1946,9 @@ OsmReader::Result OsmReader::read_pbf(const CompileConfig& cfg, const RegionProf
         write_str(poi_tmp_out, poi.website);
     };
 
-    auto emit_addr_from_tags = [&](std::int64_t osm_id, std::int32_t lat_e5, std::int32_t lon_e5, const TagMap& tags) {
-        const std::string& raw_num = get_tag_or_empty(tags, "addr:housenumber");
-        const std::string& street = get_tag_or_empty(tags, "addr:street");
+    auto emit_addr_from_tags = [&](std::int64_t osm_id, std::int32_t lat_e5, std::int32_t lon_e5, const auto& tags) {
+        std::string_view raw_num = get_tag_or_empty(tags, "addr:housenumber");
+        std::string_view street = get_tag_or_empty(tags, "addr:street");
         if (raw_num.empty() || street.empty()) return;
         int num = parse_house_number(raw_num);
         if (num <= 0) return;
@@ -1606,7 +1968,7 @@ OsmReader::Result OsmReader::read_pbf(const CompileConfig& cfg, const RegionProf
         write_raw_addr(ap);
     };
 
-    auto emit_poi_from_tags = [&](std::int64_t osm_id, std::int32_t lat_e5, std::int32_t lon_e5, const TagMap& tags) {
+    auto emit_poi_from_tags = [&](std::int64_t osm_id, std::int32_t lat_e5, std::int32_t lon_e5, const auto& tags) {
         std::string cat_key, cat_val;
         if (!detect_poi_category(tags, cat_key, cat_val)) return;
         std::string name = collapse_spaces(get_tag_or_empty(tags, "name"));
@@ -1637,174 +1999,6 @@ OsmReader::Result OsmReader::read_pbf(const CompileConfig& cfg, const RegionProf
     // ------------------------------------------------------------------------
     // Pass 1: Nodes + Relations
     // ------------------------------------------------------------------------
-    struct Pass1Handler : public osmium::handler::Handler {
-        MmapNodeStore& node_store;
-        OsmDatasetSummary& summary;
-        AdminSpatialIndex& admin_index;
-        TileSpillWriter& minimap_spiller;
-        std::vector<TurnRestriction>& turn_restrictions;
-        std::unordered_map<std::int64_t, std::string>& way_route_refs;
-        std::unordered_set<std::int64_t>& relation_way_ids;
-        std::unordered_set<std::int64_t>& restriction_via_nodes;
-        std::ofstream& rel_tmp_out;
-        std::function<void(std::int64_t, std::int32_t, std::int32_t, const TagMap&)> emit_addr;
-        std::function<void(std::int64_t, std::int32_t, std::int32_t, const TagMap&)> emit_poi;
-
-        Pass1Handler(
-            MmapNodeStore& ns, OsmDatasetSummary& sum, AdminSpatialIndex& ai,
-            TileSpillWriter& ms, std::vector<TurnRestriction>& tr,
-            std::unordered_map<std::int64_t, std::string>& wrr,
-            std::unordered_set<std::int64_t>& rwi,
-            std::unordered_set<std::int64_t>& rvn,
-            std::ofstream& rto,
-            std::function<void(std::int64_t, std::int32_t, std::int32_t, const TagMap&)> ea,
-            std::function<void(std::int64_t, std::int32_t, std::int32_t, const TagMap&)> ep)
-            : node_store(ns), summary(sum), admin_index(ai), minimap_spiller(ms),
-              turn_restrictions(tr), way_route_refs(wrr), relation_way_ids(rwi),
-              restriction_via_nodes(rvn), rel_tmp_out(rto), emit_addr(std::move(ea)), emit_poi(std::move(ep)) {}
-
-        void node(const osmium::Node& n) {
-            if (!n.location().valid()) return;
-            std::int32_t lat_e5 = round_e5(n.location().lat());
-            std::int32_t lon_e5 = round_e5(n.location().lon());
-            ++summary.nodes_indexed;
-            node_store.put(n.id(), lat_e5, lon_e5);
-
-            if (n.tags().empty()) return;
-            TagMap tags = extract_tags(n.tags());
-
-            const std::string& place = get_tag_or_empty(tags, "place");
-            if (!place.empty()) {
-                std::string label = RoutingSemantics::abbreviate_street_name(get_tag_or_empty(tags, "name"));
-                if (!label.empty()) {
-                    int rank = place_fallback_rank(place);
-                    if (rank >= 0) {
-                        admin_index.add_place_point(label, lat_e5, lon_e5, rank);
-                    }
-                    int style = place_minimap_style(place);
-                    if (style >= 0) {
-                        MinimapFeature mf;
-                        mf.kind = 2;
-                        mf.layer_type = static_cast<std::uint8_t>(style);
-                        mf.name = label;
-                        mf.points.push_back(FixedPoint{lat_e5, lon_e5});
-                        minimap_spiller.write_minimap(QuadtreeCode::coarse_tile_id(lat_e5, lon_e5), mf);
-                        ++summary.minimap_features;
-                    }
-                }
-            }
-            emit_poi(n.id(), lat_e5, lon_e5, tags);
-            emit_addr(n.id(), lat_e5, lon_e5, tags);
-        }
-
-        void relation(const osmium::Relation& r) {
-            if (r.tags().empty()) return;
-            TagMap tags = extract_tags(r.tags());
-            const std::string& type = get_tag_or_empty(tags, "type");
-            if (type.empty()) return;
-
-            if (type == "route" && get_tag_or_empty(tags, "route") == "road") {
-                std::string rel_ref = normalize_route_relation_ref(
-                    get_tag_or_empty(tags, "network"), get_tag_or_empty(tags, "ref"));
-                if (!rel_ref.empty()) {
-                    for (const auto& m : r.members()) {
-                        if (m.type() == osmium::item_type::way) {
-                            auto& slot = way_route_refs[m.ref()];
-                            if (slot.empty()) {
-                                slot = rel_ref;
-                            } else if (slot.find(rel_ref) == std::string::npos) {
-                                slot += ";" + rel_ref;
-                            }
-                        }
-                    }
-                }
-                return;
-            }
-
-            if (type == "restriction" || type.rfind("restriction:", 0) == 0) {
-                std::string rtag = get_tag_or_empty(tags, "restriction");
-                if (rtag.empty()) {
-                    for (const auto& kv : tags) {
-                        if (kv.first.rfind("restriction:", 0) == 0 && !kv.second.empty()) {
-                            rtag = kv.second;
-                            break;
-                        }
-                    }
-                }
-                if (rtag.empty()) return;
-
-                std::int64_t from_way = -1, to_way = -1, via_node = -1;
-                for (const auto& m : r.members()) {
-                    std::string_view role(m.role());
-                    if (role == "from" && m.type() == osmium::item_type::way && from_way < 0) {
-                        from_way = m.ref();
-                    } else if (role == "to" && m.type() == osmium::item_type::way && to_way < 0) {
-                        to_way = m.ref();
-                    } else if (role == "via" && m.type() == osmium::item_type::node && via_node < 0) {
-                        via_node = m.ref();
-                    }
-                }
-                if (from_way >= 0 && to_way >= 0 && via_node >= 0) {
-                    TurnRestriction tr;
-                    tr.relation_id = r.id();
-                    tr.from_way_id = from_way;
-                    tr.via_node_id = via_node;
-                    tr.to_way_id = to_way;
-                    tr.is_only = (rtag.rfind("only_", 0) == 0);
-                    turn_restrictions.push_back(tr);
-                    ++summary.turn_restrictions;
-                    restriction_via_nodes.insert(via_node);
-                }
-                return;
-            }
-
-            auto collect_rel = [&](std::uint8_t kind) {
-                RelRecord rec;
-                rec.id = r.id();
-                rec.tags = tags;
-                for (const auto& m : r.members()) {
-                    char mt = '?';
-                    if (m.type() == osmium::item_type::node) mt = 'n';
-                    else if (m.type() == osmium::item_type::way) mt = 'w';
-                    else if (m.type() == osmium::item_type::relation) mt = 'r';
-                    if (mt != '?') {
-                        rec.members.push_back(RelMember{mt, m.ref(), m.role()});
-                        if (mt == 'w') {
-                            relation_way_ids.insert(m.ref());
-                        }
-                    }
-                }
-                write_rel_record(rel_tmp_out, kind, rec);
-            };
-
-            const std::string& boundary = get_tag_or_empty(tags, "boundary");
-            const std::string& name = get_tag_or_empty(tags, "name");
-            if ((type == "boundary" || type == "multipolygon") && !name.empty() &&
-                (boundary == "administrative" || boundary == "census")) {
-                const std::string& al = get_tag_or_empty(tags, "admin_level");
-                if (boundary == "census" || al == "2" || al == "4" || al == "6" || al == "8") {
-                    collect_rel(0);
-                    return;
-                }
-            }
-
-            bool is_mp = (type == "multipolygon");
-            bool is_minimap = (is_mp && area_style(tags) >= 0) ||
-                              (type == "waterway" && get_tag_or_empty(tags, "waterway") == "river");
-            if (is_minimap) {
-                collect_rel(1);
-            }
-            if (is_mp && !get_tag_or_empty(tags, "addr:housenumber").empty() &&
-                !get_tag_or_empty(tags, "addr:street").empty()) {
-                collect_rel(3);
-            }
-            std::string dummy_k, dummy_v;
-            if (is_mp && detect_poi_category(tags, dummy_k, dummy_v) && !name.empty()) {
-                collect_rel(2);
-            }
-        }
-    };
-
     {
         Pass1Handler h1(
             node_store, result.summary, result.admin_index, minimap_spiller,
@@ -1823,157 +2017,6 @@ OsmReader::Result OsmReader::read_pbf(const CompileConfig& cfg, const RegionProf
     std::unordered_map<std::int64_t, std::vector<FixedPoint>> relation_way_polylines;
     FlatNodeDegreeMap routable_node_degree;
     std::ofstream routable_tmp_out(routable_tmp_path, std::ios::binary | std::ios::trunc);
-
-    struct Pass2Handler : public osmium::handler::Handler {
-        const MmapNodeStore& node_store;
-        const RegionProfile& profile;
-        OsmDatasetSummary& summary;
-        TileSpillWriter& minimap_spiller;
-        const std::unordered_set<std::int64_t>& relation_way_ids;
-        std::unordered_map<std::int64_t, std::vector<FixedPoint>>& relation_way_polylines;
-        FlatNodeDegreeMap& routable_node_degree;
-        std::ofstream& routable_tmp_out;
-        std::function<void(std::int64_t, std::int32_t, std::int32_t, const TagMap&)> emit_addr;
-        std::function<void(std::int64_t, std::int32_t, std::int32_t, const TagMap&)> emit_poi;
-
-        Pass2Handler(
-            const MmapNodeStore& ns, const RegionProfile& prof, OsmDatasetSummary& sum,
-            TileSpillWriter& ms, const std::unordered_set<std::int64_t>& rwi,
-            std::unordered_map<std::int64_t, std::vector<FixedPoint>>& rwp,
-            FlatNodeDegreeMap& rnd,
-            std::ofstream& rto,
-            std::function<void(std::int64_t, std::int32_t, std::int32_t, const TagMap&)> ea,
-            std::function<void(std::int64_t, std::int32_t, std::int32_t, const TagMap&)> ep)
-            : node_store(ns), profile(prof), summary(sum), minimap_spiller(ms),
-              relation_way_ids(rwi), relation_way_polylines(rwp), routable_node_degree(rnd),
-              routable_tmp_out(rto), emit_addr(std::move(ea)), emit_poi(std::move(ep)) {}
-
-        void way(const osmium::Way& w) {
-            ++summary.ways_scanned;
-            if (w.nodes().size() < 2) return;
-
-            TagMap tags = extract_tags(w.tags());
-            const std::string& hw = get_tag_or_empty(tags, "highway");
-            const std::string& rail = get_tag_or_empty(tags, "railway");
-            const std::string& area_tag = get_tag_or_empty(tags, "area");
-
-            bool in_rel = (relation_way_ids.find(w.id()) != relation_way_ids.end());
-            int road_style = (area_tag != "yes") ? minimap_road_style(hw) : -1;
-            int a_style = area_style(tags);
-            bool minimap_rail = (rail == "rail" || rail == "light_rail");
-            RoutingSemantics::RoadClassification cls = RoutingSemantics::classify_way(profile, tags);
-            bool way_addr = !get_tag_or_empty(tags, "addr:housenumber").empty() &&
-                            !get_tag_or_empty(tags, "addr:street").empty();
-            std::string dummy_k, dummy_v;
-            bool way_poi = detect_poi_category(tags, dummy_k, dummy_v) &&
-                           !get_tag_or_empty(tags, "name").empty();
-
-            if (!in_rel && road_style < 0 && a_style < 0 && !minimap_rail &&
-                !cls.routable && !way_addr && !way_poi) {
-                return;
-            }
-
-            std::vector<FixedPoint> pts;
-            std::vector<std::int64_t> kept_nids;
-            pts.reserve(w.nodes().size());
-            kept_nids.reserve(w.nodes().size());
-
-            for (const auto& nr : w.nodes()) {
-                FixedPoint fp;
-                if (!node_store.get(nr.ref(), fp)) {
-                    return; // missing node
-                }
-                if (pts.empty() || !fp_eq(pts.back(), fp)) {
-                    pts.push_back(fp);
-                    kept_nids.push_back(nr.ref());
-                }
-            }
-            if (pts.size() < 2) return;
-
-            if (way_addr || way_poi) {
-                FixedPoint c = centroid_of_points(pts);
-                if (way_addr) emit_addr(w.id(), c.lat_e5, c.lon_e5, tags);
-                if (way_poi) emit_poi(w.id(), c.lat_e5, c.lon_e5, tags);
-            }
-
-            if (in_rel) {
-                relation_way_polylines.emplace(w.id(), pts);
-            }
-
-            if (road_style >= 0 || minimap_rail || a_style >= 0) {
-                std::string label = RoutingSemantics::abbreviate_street_name(get_tag_or_empty(tags, "name"));
-                std::uint32_t tile_id = QuadtreeCode::coarse_tile_id(pts[0].lat_e5, pts[0].lon_e5);
-                if (road_style >= 0) {
-                    MinimapFeature mf;
-                    mf.kind = 1;
-                    mf.layer_type = static_cast<std::uint8_t>(road_style);
-                    mf.name = label;
-                    mf.points = pts;
-                    minimap_spiller.write_minimap(tile_id, mf);
-                    ++summary.minimap_features;
-                } else if (minimap_rail) {
-                    MinimapFeature mf;
-                    mf.kind = 1;
-                    mf.layer_type = 40;
-                    mf.name = label;
-                    mf.points = pts;
-                    minimap_spiller.write_minimap(tile_id, mf);
-                    ++summary.minimap_features;
-                }
-                if (a_style >= 0 && pts.size() >= 4 && fp_eq(pts.front(), pts.back())) {
-                    MinimapFeature mf;
-                    mf.kind = 0;
-                    mf.layer_type = static_cast<std::uint8_t>(a_style);
-                    mf.name = label;
-                    mf.points = pts;
-                    minimap_spiller.write_minimap(tile_id, mf);
-                    ++summary.minimap_features;
-                }
-            }
-
-            if (cls.routable) {
-                for (std::int64_t nid : kept_nids) {
-                    routable_node_degree.increment(nid);
-                }
-                write_pod(routable_tmp_out, w.id());
-                write_pod(routable_tmp_out, cls.attr_b0);
-                write_pod(routable_tmp_out, cls.attr_b1);
-                write_pod(routable_tmp_out, cls.attr_b2);
-                write_pod(routable_tmp_out, cls.speed_class);
-                write_pod(routable_tmp_out, cls.road_type);
-                write_pod(routable_tmp_out, cls.form_of_way);
-                write_pod(routable_tmp_out, cls.speed_limit_kph);
-                write_pod(routable_tmp_out, cls.lane_count);
-                write_pod(routable_tmp_out, cls.flags);
-
-                std::string name = RoutingSemantics::abbreviate_street_name(get_tag_or_empty(tags, "name"));
-                std::string ref = trim_str(get_tag_or_empty(tags, "ref"));
-                if (ref.empty() && hw.size() >= 5 && hw.compare(hw.size() - 5, 5, "_link") == 0) {
-                    ref = resolve_link_ref(tags);
-                }
-                std::string city = collapse_spaces(first_non_empty(tags, "addr:city", "is_in:city"));
-                std::string state = trim_str(first_non_empty(tags, "addr:state", "is_in:state"));
-                std::string county = trim_str(first_non_empty(tags, "addr:county", "is_in:county"));
-                std::string country = RoutingSemantics::normalize_country_code(first_non_empty(tags, "addr:country", "is_in:country_code"));
-                std::string postcode = trim_str(first_non_empty(tags, "addr:postcode", "postal_code"));
-
-                write_str(routable_tmp_out, name);
-                write_str(routable_tmp_out, ref);
-                write_str(routable_tmp_out, country);
-                write_str(routable_tmp_out, state);
-                write_str(routable_tmp_out, county);
-                write_str(routable_tmp_out, city);
-                write_str(routable_tmp_out, postcode);
-
-                std::uint32_t ncnt = static_cast<std::uint32_t>(kept_nids.size());
-                write_pod(routable_tmp_out, ncnt);
-                routable_tmp_out.write(reinterpret_cast<const char*>(kept_nids.data()),
-                                       static_cast<std::streamsize>(ncnt * sizeof(std::int64_t)));
-                routable_tmp_out.write(reinterpret_cast<const char*>(pts.data()),
-                                       static_cast<std::streamsize>(ncnt * sizeof(FixedPoint)));
-            }
-        }
-    };
 
     {
         Pass2Handler h2(
@@ -2033,19 +2076,19 @@ OsmReader::Result OsmReader::read_pbf(const CompileConfig& cfg, const RegionProf
                 if (get_tag_or_empty(rel.tags, "boundary") == "census") {
                     level = 9;
                 } else {
-                    const std::string& al = get_tag_or_empty(rel.tags, "admin_level");
+                    std::string_view al = get_tag_or_empty(rel.tags, "admin_level");
                     if (al == "2") level = 2;
                     else if (al == "4") level = 4;
                     else if (al == "6") level = 6;
                     else level = 8;
                 }
-                std::string iso = first_non_empty(rel.tags, "ISO3166-1:alpha3", "ISO3166-1:alpha2");
+                std::string iso(first_non_empty(rel.tags, "ISO3166-1:alpha3", "ISO3166-1:alpha2"));
                 if (iso.size() == 2) iso = RoutingSemantics::normalize_country_code(iso);
-                std::string bname = get_tag_or_empty(rel.tags, "name");
+                std::string bname(get_tag_or_empty(rel.tags, "name"));
                 if (level == 4) {
-                    std::string iso2 = get_tag_or_empty(rel.tags, "ISO3166-2");
+                    std::string iso2(get_tag_or_empty(rel.tags, "ISO3166-2"));
                     if (iso.empty() && iso2.size() >= 3 && iso2[2] == '-') {
-                        iso = RoutingSemantics::normalize_country_code(iso2.substr(0, 2));
+                        iso = RoutingSemantics::normalize_country_code(std::string_view(iso2).substr(0, 2));
                     }
                     std::string norm_st = RoutingSemantics::normalize_state_code(!iso2.empty() ? iso2 : bname, iso);
                     if (!norm_st.empty()) bname = norm_st;
@@ -2053,7 +2096,7 @@ OsmReader::Result OsmReader::read_pbf(const CompileConfig& cfg, const RegionProf
                 result.admin_index.add_boundary(
                     level, bname, iso, std::move(outers), std::move(inners));
             } else if (kind == 1) {
-                const std::string& type = get_tag_or_empty(rel.tags, "type");
+                std::string_view type = get_tag_or_empty(rel.tags, "type");
                 if (type == "multipolygon") {
                     std::vector<std::vector<FixedPoint>> outers, inners;
                     if (!assemble_rings(rel, outers, inners)) continue;
@@ -2142,8 +2185,8 @@ OsmReader::Result OsmReader::read_pbf(const CompileConfig& cfg, const RegionProf
                 std::vector<std::vector<FixedPoint>> outers, inners;
                 if (!assemble_rings(rel, outers, inners)) continue;
                 FixedPoint c = centroid_of_points(outers[0]);
-                const std::string& raw_num = get_tag_or_empty(rel.tags, "addr:housenumber");
-                const std::string& street = get_tag_or_empty(rel.tags, "addr:street");
+                std::string_view raw_num = get_tag_or_empty(rel.tags, "addr:housenumber");
+                std::string_view street = get_tag_or_empty(rel.tags, "addr:street");
                 int num = parse_house_number(raw_num);
                 if (num <= 0 || street.empty()) continue;
                 AddressPoint ap;
@@ -2377,4 +2420,4 @@ std::size_t OsmReader::ingest_openaddresses(
     return added;
 }
 
-} // namespace osm2sync
+} // namespace osm2sync osm2sync
