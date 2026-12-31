@@ -10,6 +10,10 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <vector>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 
 namespace osm2sync {
 namespace {
@@ -52,10 +56,23 @@ ProcMemStats read_proc_mem() {
 void log_stage(const char* stage, std::chrono::steady_clock::time_point start) {
     auto now = std::chrono::steady_clock::now();
     double secs = std::chrono::duration<double>(now - start).count();
+#if defined(__GLIBC__)
+    ::malloc_trim(0);
+#endif
     ProcMemStats mem = read_proc_mem();
     std::printf("[compile] %-10s %6.2fs  VmRSS: %s  VmHWM: %s\n",
                 stage, secs, mem.rss.c_str(), mem.hwm.c_str());
     std::fflush(stdout);
+}
+
+void remove_bucket_files(const OsmReader::Result& osm_data, bool roads, bool addrs, bool pois, bool minimaps) {
+    std::error_code ec;
+    for (int b = 0; b < osm_data.summary.num_buckets; ++b) {
+        if (roads) fs::remove(osm_data.road_bucket_path(b), ec);
+        if (addrs) fs::remove(osm_data.addr_bucket_path(b), ec);
+        if (pois) fs::remove(osm_data.poi_bucket_path(b), ec);
+        if (minimaps) fs::remove(osm_data.minimap_bucket_path(b), ec);
+    }
 }
 
 void cleanup_work_files(const OsmReader::Result& osm_data, const LmoreCompiler::Result& lmore_res) {
@@ -63,12 +80,7 @@ void cleanup_work_files(const OsmReader::Result& osm_data, const LmoreCompiler::
     if (!lmore_res.placements_file.empty()) {
         fs::remove(lmore_res.placements_file, ec);
     }
-    for (int b = 0; b < osm_data.summary.num_buckets; ++b) {
-        fs::remove(osm_data.road_bucket_path(b), ec);
-        fs::remove(osm_data.addr_bucket_path(b), ec);
-        fs::remove(osm_data.poi_bucket_path(b), ec);
-        fs::remove(osm_data.minimap_bucket_path(b), ec);
-    }
+    remove_bucket_files(osm_data, true, true, true, true);
 }
 
 } // namespace
@@ -104,17 +116,20 @@ CompileSummary CardPipeline::compile(const CompileConfig& cfg) {
     auto t_minimap = std::chrono::steady_clock::now();
     MinimapCompiler::compile_all_levels(
         osm_data, minimap_dir.string(), cfg.minimap_leaf_target, cfg.minimap_max_depth, cfg.threads);
+    remove_bucket_files(osm_data, false, false, false, true);
     log_stage("minimap", t_minimap);
 
     // 4. POI / TMDB
     auto t_poi = std::chrono::steady_clock::now();
     PoiCompiler::Summary poi_sum = PoiCompiler::compile(osm_data, tmdb_dir.string(), profile, cfg);
+    remove_bucket_files(osm_data, false, false, true, false);
     log_stage("poi", t_poi);
 
     // 5. LMORE & 5-level CH
     auto t_lmore = std::chrono::steady_clock::now();
     LmoreCompiler::Result lmore_res = LmoreCompiler::build_to_directory(
         osm_data, lmore_dir.string(), profile, cfg);
+    std::vector<TurnRestriction>().swap(osm_data.turn_restrictions);
     log_stage("lmore", t_lmore);
 
     Packager::write_adas_absent(lmore_dir.string());
@@ -134,6 +149,7 @@ CompileSummary CardPipeline::compile(const CompileConfig& cfg) {
     auto t_ac = std::chrono::steady_clock::now();
     AcCompiler::Result ac_res = AcCompiler::compile(
         osm_data, lmore_res, (ac_dir / "ac.bin").string(), profile, cfg);
+    cleanup_work_files(osm_data, lmore_res);
     log_stage("ac", t_ac);
 
     Packager::write_manifest_txt(

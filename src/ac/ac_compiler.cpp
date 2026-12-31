@@ -2880,9 +2880,16 @@ AcCompiler::Result AcCompiler::compile(
 
         struct StreetAccum {
             std::vector<MapRefKey> map_refs;
-            std::set<std::string> zips;
+            std::vector<std::string> zips;
             std::vector<std::int64_t> endpoint_nodes;
             std::vector<HousePointSpec> houses;
+
+            void add_zip(const std::string& z) {
+                for (const auto& existing : zips) {
+                    if (existing == z) return;
+                }
+                zips.push_back(z);
+            }
         };
         using StreetMap = std::unordered_map<std::string, StreetAccum>;
         std::unordered_map<std::string, StreetMap> by_city;
@@ -2900,7 +2907,7 @@ AcCompiler::Result AcCompiler::compile(
             sa.endpoint_nodes.push_back(sseg.start_node_id);
             sa.endpoint_nodes.push_back(sseg.end_node_id);
             if (!sseg.postcode.empty()) {
-                sa.zips.insert(sseg.postcode);
+                sa.add_zip(sseg.postcode);
                 city_zips[sseg.city].insert(sseg.postcode);
             }
         }
@@ -3070,7 +3077,7 @@ AcCompiler::Result AcCompiler::compile(
                             if (q == std::string::npos) q = sap.postcode.size();
                             std::string z = trim_str(sap.postcode.substr(p, q - p));
                             if (!z.empty()) {
-                                target->zips.insert(z);
+                                target->add_zip(z);
                                 city_zips[matched_city].insert(z);
                             }
                             p = q + 1;
@@ -3117,7 +3124,8 @@ AcCompiler::Result AcCompiler::compile(
                 }
                 StreetSpec ss;
                 ss.primary_name = *s_entry.first;
-                ss.postal_codes.assign(accum.zips.begin(), accum.zips.end());
+                std::sort(accum.zips.begin(), accum.zips.end());
+                ss.postal_codes = std::move(accum.zips);
                 ss.map_refs = std::move(accum.map_refs);
                 ss.house_points = std::move(accum.houses);
                 cs.streets.push_back(std::move(ss));

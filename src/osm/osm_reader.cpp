@@ -243,8 +243,8 @@ public:
     MmapNodeStore& operator=(const MmapNodeStore&) = delete;
 
     void put(std::int64_t id, std::int32_t lat_e5, std::int32_t lon_e5) {
-        if (count_ > 0 && id < prev_id_) {
-            needs_sort_ = true;
+        if (count_ > 0 && id < prev_id_ && !needs_sort_) {
+            switch_to_unsorted_raw();
         }
         if (!needs_sort_ && (count_ % kBlockSize == 0)) {
             sample_ids_.push_back(id);
@@ -263,7 +263,9 @@ public:
         if (count_ == 0) {
             return;
         }
-        if (needs_sort_) {
+        if (!needs_sort_) {
+            block_offsets_.push_back(file_pos_);
+        } else {
             int sort_fd = ::open(path_.c_str(), O_RDWR);
             if (sort_fd < 0) {
                 throw std::runtime_error("Failed to open node store for sort: " + path_);
@@ -331,12 +333,13 @@ public:
         std::vector<CacheSet>().swap(cache_sets_);
         std::vector<CacheBlock>().swap(cache_blocks_);
         std::vector<std::int64_t>().swap(sample_ids_);
+        std::vector<std::uint64_t>().swap(block_offsets_);
         set_mask_ = 0;
     }
 
 private:
-    static constexpr std::size_t kWriteBufEntries = 65536; // 1 MB
-    static constexpr std::size_t kBlockSize = 256;       // 4 KB per block
+    static constexpr std::size_t kWriteBufEntries = 65536; // 256 blocks per flush
+    static constexpr std::size_t kBlockSize = 256;
     static constexpr std::size_t kCacheWays = 4;
     static constexpr std::size_t kMaxCacheSets = 4096;   // 4096 * 4 * 4 KB = 64 MB max
     static constexpr std::size_t kInvalidBlock = std::numeric_limits<std::size_t>::max();
@@ -351,12 +354,113 @@ private:
         std::array<std::uint8_t, kCacheWays> lru_order{0, 1, 2, 3};
     };
 
+    static void append_uvarint(std::vector<std::uint8_t>& out, std::uint64_t v) {
+        while (v >= 0x80u) {
+            out.push_back(static_cast<std::uint8_t>((v & 0x7Fu) | 0x80u));
+            v >>= 7;
+        }
+        out.push_back(static_cast<std::uint8_t>(v));
+    }
+
+    static std::uint64_t zigzag_encode(std::int64_t v) noexcept {
+        return (static_cast<std::uint64_t>(v) << 1) ^ static_cast<std::uint64_t>(v >> 63);
+    }
+
+    static std::int64_t zigzag_decode(std::uint64_t u) noexcept {
+        return static_cast<std::int64_t>((u >> 1) ^ (~(u & 1ULL) + 1ULL));
+    }
+
+    static std::uint64_t read_uvarint(const std::uint8_t*& p) noexcept {
+        std::uint64_t v = 0;
+        unsigned shift = 0;
+        for (;;) {
+            std::uint8_t b = *p++;
+            v |= static_cast<std::uint64_t>(b & 0x7Fu) << shift;
+            if ((b & 0x80u) == 0) return v;
+            shift += 7;
+        }
+    }
+
+    static void decode_compressed_block(const std::uint8_t* p, std::size_t n_entries,
+                                        std::int64_t base_id, NodeEntry* dst) noexcept {
+        std::int32_t lat = 0;
+        std::int32_t lon = 0;
+        std::memcpy(&lat, p, 4);
+        std::memcpy(&lon, p + 4, 4);
+        p += 8;
+        std::int64_t id = base_id;
+        dst[0] = NodeEntry{id, lat, lon};
+        for (std::size_t i = 1; i < n_entries; ++i) {
+            id += static_cast<std::int64_t>(read_uvarint(p));
+            lat += static_cast<std::int32_t>(zigzag_decode(read_uvarint(p)));
+            lon += static_cast<std::int32_t>(zigzag_decode(read_uvarint(p)));
+            dst[i] = NodeEntry{id, lat, lon};
+        }
+    }
+
+    void switch_to_unsorted_raw() {
+        // Rare fallback for unsorted PBF/test inputs: decode any already-written compressed blocks to raw.
+        out_.close();
+        std::string raw_tmp = path_ + ".raw";
+        {
+            std::ofstream raw_out(raw_tmp, std::ios::binary | std::ios::trunc);
+            if (!block_offsets_.empty()) {
+                block_offsets_.push_back(file_pos_);
+                int rfd = ::open(path_.c_str(), O_RDONLY);
+                std::vector<std::uint8_t> cbuf;
+                std::array<NodeEntry, kBlockSize> decoded{};
+                for (std::size_t bi = 0; bi + 1 < block_offsets_.size(); ++bi) {
+                    std::size_t blen = static_cast<std::size_t>(block_offsets_[bi + 1] - block_offsets_[bi]);
+                    cbuf.resize(blen);
+                    pread_all(rfd, cbuf.data(), blen, static_cast<off_t>(block_offsets_[bi]));
+                    decode_compressed_block(cbuf.data(), kBlockSize, sample_ids_[bi], decoded.data());
+                    raw_out.write(reinterpret_cast<const char*>(decoded.data()),
+                                  static_cast<std::streamsize>(kBlockSize * sizeof(NodeEntry)));
+                }
+                ::close(rfd);
+            }
+            if (!buf_.empty()) {
+                raw_out.write(reinterpret_cast<const char*>(buf_.data()),
+                              static_cast<std::streamsize>(buf_.size() * sizeof(NodeEntry)));
+                buf_.clear();
+            }
+        }
+        std::filesystem::rename(raw_tmp, path_);
+        out_.open(path_, std::ios::binary | std::ios::app);
+        std::vector<std::uint64_t>().swap(block_offsets_);
+        needs_sort_ = true;
+    }
+
     void flush_buf() {
-        if (!buf_.empty()) {
+        if (buf_.empty()) return;
+        if (needs_sort_) {
             out_.write(reinterpret_cast<const char*>(buf_.data()),
                        static_cast<std::streamsize>(buf_.size() * sizeof(NodeEntry)));
             buf_.clear();
+            return;
         }
+        comp_buf_.clear();
+        for (std::size_t off = 0; off < buf_.size(); off += kBlockSize) {
+            std::size_t n = std::min(kBlockSize, buf_.size() - off);
+            std::size_t blk_start = comp_buf_.size();
+            block_offsets_.push_back(file_pos_ + blk_start);
+            const NodeEntry& first = buf_[off];
+            const std::uint8_t* latp = reinterpret_cast<const std::uint8_t*>(&first.lat_e5);
+            const std::uint8_t* lonp = reinterpret_cast<const std::uint8_t*>(&first.lon_e5);
+            comp_buf_.insert(comp_buf_.end(), latp, latp + 4);
+            comp_buf_.insert(comp_buf_.end(), lonp, lonp + 4);
+            for (std::size_t i = 1; i < n; ++i) {
+                const NodeEntry& prev = buf_[off + i - 1];
+                const NodeEntry& cur = buf_[off + i];
+                append_uvarint(comp_buf_, static_cast<std::uint64_t>(cur.id - prev.id));
+                append_uvarint(comp_buf_, zigzag_encode(static_cast<std::int64_t>(cur.lat_e5) - prev.lat_e5));
+                append_uvarint(comp_buf_, zigzag_encode(static_cast<std::int64_t>(cur.lon_e5) - prev.lon_e5));
+            }
+        }
+        out_.write(reinterpret_cast<const char*>(comp_buf_.data()),
+                   static_cast<std::streamsize>(comp_buf_.size()));
+        file_pos_ += comp_buf_.size();
+        buf_.clear();
     }
 
     static void touch_way(CacheSet& set, std::size_t pos) {
@@ -398,20 +502,31 @@ private:
         touch_way(set, kCacheWays - 1);
         set.tags[evict_way] = block_idx;
         CacheBlock& blk = cache_blocks_[set_idx * kCacheWays + evict_way];
-        pread_all(fd_, blk.entries.data(), n_entries * sizeof(NodeEntry),
-                  static_cast<off_t>(lo * sizeof(NodeEntry)));
+        if (!needs_sort_) {
+            const std::size_t blen = static_cast<std::size_t>(block_offsets_[block_idx + 1] - block_offsets_[block_idx]);
+            raw_read_buf_.resize(blen);
+            pread_all(fd_, raw_read_buf_.data(), blen, static_cast<off_t>(block_offsets_[block_idx]));
+            decode_compressed_block(raw_read_buf_.data(), n_entries, sample_ids_[block_idx], blk.entries.data());
+        } else {
+            pread_all(fd_, blk.entries.data(), n_entries * sizeof(NodeEntry),
+                      static_cast<off_t>(lo * sizeof(NodeEntry)));
+        }
         return &blk;
     }
 
     std::string path_;
     std::ofstream out_;
     std::vector<NodeEntry> buf_;
+    std::vector<std::uint8_t> comp_buf_;
+    mutable std::vector<std::uint8_t> raw_read_buf_;
+    std::uint64_t file_pos_ = 0;
     std::int64_t prev_id_ = std::numeric_limits<std::int64_t>::min();
     std::size_t count_ = 0;
     bool needs_sort_ = false;
 
     int fd_ = -1;
     std::vector<std::int64_t> sample_ids_;
+    std::vector<std::uint64_t> block_offsets_;
     std::size_t set_mask_ = 0;
     mutable std::vector<CacheSet> cache_sets_;
     mutable std::vector<CacheBlock> cache_blocks_;
