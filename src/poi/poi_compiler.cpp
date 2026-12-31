@@ -114,18 +114,29 @@ std::array<std::uint8_t, 16> hex_to_md5_bytes(const std::string& hex) {
 }
 
 std::string md5_file_prefix_hex(const fs::path& path, std::uint64_t prefix_len) {
-    // Compute MD5 over [0, prefix_len) of file using a temporary or direct chunked read.
-    // Since osm2sync::codec.hpp exposes md5_hex(data, len) and md5_file_hex(path),
-    // for files where footer hasn't been written yet, prefix_len == file_size so md5_file_hex works directly!
+    // Compute MD5 over [0, prefix_len) of file using a 64 KB streaming chunk loop.
     if (fs::file_size(path) == prefix_len) {
         return md5_file_hex(path.string());
     }
     std::ifstream in(path, std::ios::binary);
-    std::vector<std::uint8_t> buf(static_cast<std::size_t>(prefix_len));
-    if (prefix_len > 0) {
-        in.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(prefix_len));
+    if (!in) {
+        throw std::runtime_error("Cannot open file for md5_file_prefix_hex: " + path.string());
     }
-    return md5_hex(buf.data(), buf.size());
+    Md5Hasher h;
+    std::array<std::uint8_t, kIoChunkBytes> buf{};
+    std::uint64_t remaining = prefix_len;
+    while (remaining > 0) {
+        const std::size_t to_read = static_cast<std::size_t>(
+            std::min<std::uint64_t>(remaining, buf.size()));
+        in.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(to_read));
+        const std::streamsize got = in.gcount();
+        if (got <= 0) {
+            break;
+        }
+        h.update(buf.data(), static_cast<std::size_t>(got));
+        remaining -= static_cast<std::uint64_t>(got);
+    }
+    return h.final_hex();
 }
 
 void write_bytes_to_file(const fs::path& p, const std::uint8_t* data, std::size_t len) {

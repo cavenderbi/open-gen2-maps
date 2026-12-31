@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -81,6 +82,22 @@ struct QuadtreeCode {
 // Fast zlib compression via libdeflate
 std::vector<std::uint8_t> zlib_compress(const std::uint8_t* data, std::size_t len, int level = 6);
 std::vector<std::uint8_t> zlib_decompress(const std::uint8_t* data, std::size_t len, std::size_t expected_len = 0);
+
+// Streaming RFC 1321 MD5 hasher
+class Md5Hasher {
+public:
+    Md5Hasher();
+    void update(const std::uint8_t* data, std::size_t len);
+    std::string final_hex();
+
+private:
+    static std::uint32_t rotl(std::uint32_t x, std::uint32_t n);
+    void transform(const std::uint8_t block[64]);
+
+    std::uint32_t state_[4]{};
+    std::uint64_t count_ = 0;
+    std::array<std::uint8_t, 64> buffer_{};
+};
 
 // MD5 hex digest (32 lowercase hex chars)
 std::string md5_hex(const std::uint8_t* data, std::size_t len);
