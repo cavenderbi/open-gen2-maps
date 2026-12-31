@@ -26,6 +26,11 @@
 #include <utility>
 #include <vector>
 
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
 namespace osm2sync {
 namespace {
 
@@ -899,71 +904,180 @@ struct SpilledAddr {
     std::int32_t lat_e5 = 0;
 };
 
-void write_str_bin(std::ofstream& os, const std::string& s) {
+inline void append_raw_str(std::vector<std::uint8_t>& buf, const std::string& s) {
     std::uint16_t len = static_cast<std::uint16_t>(std::min<std::size_t>(s.size(), 0xFFFFu));
-    os.write(reinterpret_cast<const char*>(&len), sizeof(len));
+    std::size_t old_sz = buf.size();
+    buf.resize(old_sz + sizeof(len) + len);
+    std::memcpy(buf.data() + old_sz, &len, sizeof(len));
     if (len > 0) {
-        os.write(s.data(), len);
+        std::memcpy(buf.data() + old_sz + sizeof(len), s.data(), len);
     }
 }
 
-bool read_str_bin(std::ifstream& is, std::string& s) {
+template <typename T>
+inline void append_raw_pod(std::vector<std::uint8_t>& buf, const T& val) {
+    std::size_t old_sz = buf.size();
+    buf.resize(old_sz + sizeof(T));
+    std::memcpy(buf.data() + old_sz, &val, sizeof(T));
+}
+
+inline bool read_str_mem(const std::uint8_t*& cur, const std::uint8_t* end, std::string& s) {
+    if (static_cast<std::size_t>(end - cur) < sizeof(std::uint16_t)) return false;
     std::uint16_t len = 0;
-    if (!is.read(reinterpret_cast<char*>(&len), sizeof(len))) return false;
-    s.resize(len);
-    if (len > 0 && !is.read(s.data(), len)) return false;
+    std::memcpy(&len, cur, sizeof(len));
+    cur += sizeof(len);
+    if (static_cast<std::size_t>(end - cur) < len) return false;
+    s.assign(reinterpret_cast<const char*>(cur), len);
+    cur += len;
     return true;
 }
 
-void write_spilled_segment(std::ofstream& os, const SpilledSegment& seg) {
-    write_str_bin(os, seg.city);
-    write_str_bin(os, seg.street);
-    write_str_bin(os, seg.postcode);
-    os.write(reinterpret_cast<const char*>(&seg.lat_e5), sizeof(seg.lat_e5));
-    os.write(reinterpret_cast<const char*>(&seg.lon_e5), sizeof(seg.lon_e5));
-    os.write(reinterpret_cast<const char*>(&seg.start_node_id), sizeof(seg.start_node_id));
-    os.write(reinterpret_cast<const char*>(&seg.end_node_id), sizeof(seg.end_node_id));
-    os.write(reinterpret_cast<const char*>(&seg.start_lat_e5), sizeof(seg.start_lat_e5));
-    os.write(reinterpret_cast<const char*>(&seg.start_lon_e5), sizeof(seg.start_lon_e5));
-    os.write(reinterpret_cast<const char*>(&seg.end_lat_e5), sizeof(seg.end_lat_e5));
-    os.write(reinterpret_cast<const char*>(&seg.end_lon_e5), sizeof(seg.end_lon_e5));
-    os.write(reinterpret_cast<const char*>(&seg.map_ref_first), sizeof(seg.map_ref_first));
-    os.write(reinterpret_cast<const char*>(&seg.map_ref_second), sizeof(seg.map_ref_second));
+template <typename T>
+inline void read_pod_unchecked(const std::uint8_t*& cur, T& val) noexcept {
+    std::memcpy(&val, cur, sizeof(T));
+    cur += sizeof(T);
 }
 
-bool read_spilled_segment(std::ifstream& is, SpilledSegment& seg) {
-    if (!read_str_bin(is, seg.city)) return false;
-    if (!read_str_bin(is, seg.street)) return false;
-    if (!read_str_bin(is, seg.postcode)) return false;
-    if (!is.read(reinterpret_cast<char*>(&seg.lat_e5), sizeof(seg.lat_e5))) return false;
-    if (!is.read(reinterpret_cast<char*>(&seg.lon_e5), sizeof(seg.lon_e5))) return false;
-    if (!is.read(reinterpret_cast<char*>(&seg.start_node_id), sizeof(seg.start_node_id))) return false;
-    if (!is.read(reinterpret_cast<char*>(&seg.end_node_id), sizeof(seg.end_node_id))) return false;
-    if (!is.read(reinterpret_cast<char*>(&seg.start_lat_e5), sizeof(seg.start_lat_e5))) return false;
-    if (!is.read(reinterpret_cast<char*>(&seg.start_lon_e5), sizeof(seg.start_lon_e5))) return false;
-    if (!is.read(reinterpret_cast<char*>(&seg.end_lat_e5), sizeof(seg.end_lat_e5))) return false;
-    if (!is.read(reinterpret_cast<char*>(&seg.end_lon_e5), sizeof(seg.end_lon_e5))) return false;
-    if (!is.read(reinterpret_cast<char*>(&seg.map_ref_first), sizeof(seg.map_ref_first))) return false;
-    if (!is.read(reinterpret_cast<char*>(&seg.map_ref_second), sizeof(seg.map_ref_second))) return false;
+// Read-only memory-mapped spill file with clean empty-file and fread fallback handling.
+class MappedSpillFile {
+public:
+    MappedSpillFile() = default;
+    ~MappedSpillFile() { close(); }
+
+    MappedSpillFile(const MappedSpillFile&) = delete;
+    MappedSpillFile& operator=(const MappedSpillFile&) = delete;
+
+    bool open(const std::filesystem::path& path) {
+        close();
+        int fd = ::open(path.c_str(), O_RDONLY);
+        if (fd < 0) return false;
+
+        struct stat st{};
+        if (::fstat(fd, &st) != 0) {
+            ::close(fd);
+            return false;
+        }
+        if (st.st_size <= 0) {
+            ::close(fd);
+            is_open_ = true;
+            return true;
+        }
+
+        std::size_t sz = static_cast<std::size_t>(st.st_size);
+        void* p = ::mmap(nullptr, sz, PROT_READ, MAP_PRIVATE, fd, 0);
+        ::close(fd);
+        if (p != MAP_FAILED) {
+            ::madvise(p, sz, MADV_SEQUENTIAL);
+            mapped_ = p;
+            data_ = static_cast<const std::uint8_t*>(p);
+            size_ = sz;
+            is_open_ = true;
+            return true;
+        }
+
+        // Fallback if mmap is unsupported for the file/filesystem
+        std::FILE* fp = std::fopen(path.c_str(), "rb");
+        if (!fp) return false;
+        fallback_buf_.resize(sz);
+        std::size_t nread = std::fread(fallback_buf_.data(), 1, sz, fp);
+        std::fclose(fp);
+        fallback_buf_.resize(nread);
+        data_ = fallback_buf_.data();
+        size_ = fallback_buf_.size();
+        is_open_ = true;
+        return true;
+    }
+
+    void close() noexcept {
+        if (mapped_ != nullptr) {
+            ::munmap(mapped_, size_);
+            mapped_ = nullptr;
+        }
+        fallback_buf_.clear();
+        data_ = nullptr;
+        size_ = 0;
+        is_open_ = false;
+    }
+
+    bool is_open() const noexcept { return is_open_; }
+    const std::uint8_t* begin() const noexcept { return data_; }
+    const std::uint8_t* end() const noexcept { return data_ + size_; }
+
+private:
+    void* mapped_ = nullptr;
+    std::vector<std::uint8_t> fallback_buf_;
+    const std::uint8_t* data_ = nullptr;
+    std::size_t size_ = 0;
+    bool is_open_ = false;
+};
+
+void write_spilled_segment(std::FILE* fp, const SpilledSegment& seg) {
+    if (!fp) return;
+    thread_local std::vector<std::uint8_t> buf;
+    buf.clear();
+    append_raw_str(buf, seg.city);
+    append_raw_str(buf, seg.street);
+    append_raw_str(buf, seg.postcode);
+    append_raw_pod(buf, seg.lat_e5);
+    append_raw_pod(buf, seg.lon_e5);
+    append_raw_pod(buf, seg.start_node_id);
+    append_raw_pod(buf, seg.end_node_id);
+    append_raw_pod(buf, seg.start_lat_e5);
+    append_raw_pod(buf, seg.start_lon_e5);
+    append_raw_pod(buf, seg.end_lat_e5);
+    append_raw_pod(buf, seg.end_lon_e5);
+    append_raw_pod(buf, seg.map_ref_first);
+    append_raw_pod(buf, seg.map_ref_second);
+    std::fwrite(buf.data(), 1, buf.size(), fp);
+}
+
+bool read_spilled_segment(const std::uint8_t*& cur, const std::uint8_t* end, SpilledSegment& seg) {
+    if (!read_str_mem(cur, end, seg.city)) return false;
+    if (!read_str_mem(cur, end, seg.street)) return false;
+    if (!read_str_mem(cur, end, seg.postcode)) return false;
+    constexpr std::size_t kFixedBytes =
+        sizeof(seg.lat_e5) + sizeof(seg.lon_e5) +
+        sizeof(seg.start_node_id) + sizeof(seg.end_node_id) +
+        sizeof(seg.start_lat_e5) + sizeof(seg.start_lon_e5) +
+        sizeof(seg.end_lat_e5) + sizeof(seg.end_lon_e5) +
+        sizeof(seg.map_ref_first) + sizeof(seg.map_ref_second);
+    if (static_cast<std::size_t>(end - cur) < kFixedBytes) return false;
+    read_pod_unchecked(cur, seg.lat_e5);
+    read_pod_unchecked(cur, seg.lon_e5);
+    read_pod_unchecked(cur, seg.start_node_id);
+    read_pod_unchecked(cur, seg.end_node_id);
+    read_pod_unchecked(cur, seg.start_lat_e5);
+    read_pod_unchecked(cur, seg.start_lon_e5);
+    read_pod_unchecked(cur, seg.end_lat_e5);
+    read_pod_unchecked(cur, seg.end_lon_e5);
+    read_pod_unchecked(cur, seg.map_ref_first);
+    read_pod_unchecked(cur, seg.map_ref_second);
     return true;
 }
 
-void write_spilled_addr(std::ofstream& os, const SpilledAddr& ap) {
-    write_str_bin(os, ap.city);
-    write_str_bin(os, ap.street);
-    write_str_bin(os, ap.postcode);
-    os.write(reinterpret_cast<const char*>(&ap.house_num), sizeof(ap.house_num));
-    os.write(reinterpret_cast<const char*>(&ap.lon_e5), sizeof(ap.lon_e5));
-    os.write(reinterpret_cast<const char*>(&ap.lat_e5), sizeof(ap.lat_e5));
+void write_spilled_addr(std::FILE* fp, const SpilledAddr& ap) {
+    if (!fp) return;
+    thread_local std::vector<std::uint8_t> buf;
+    buf.clear();
+    append_raw_str(buf, ap.city);
+    append_raw_str(buf, ap.street);
+    append_raw_str(buf, ap.postcode);
+    append_raw_pod(buf, ap.house_num);
+    append_raw_pod(buf, ap.lon_e5);
+    append_raw_pod(buf, ap.lat_e5);
+    std::fwrite(buf.data(), 1, buf.size(), fp);
 }
 
-bool read_spilled_addr(std::ifstream& is, SpilledAddr& ap) {
-    if (!read_str_bin(is, ap.city)) return false;
-    if (!read_str_bin(is, ap.street)) return false;
-    if (!read_str_bin(is, ap.postcode)) return false;
-    if (!is.read(reinterpret_cast<char*>(&ap.house_num), sizeof(ap.house_num))) return false;
-    if (!is.read(reinterpret_cast<char*>(&ap.lon_e5), sizeof(ap.lon_e5))) return false;
-    if (!is.read(reinterpret_cast<char*>(&ap.lat_e5), sizeof(ap.lat_e5))) return false;
+bool read_spilled_addr(const std::uint8_t*& cur, const std::uint8_t* end, SpilledAddr& ap) {
+    if (!read_str_mem(cur, end, ap.city)) return false;
+    if (!read_str_mem(cur, end, ap.street)) return false;
+    if (!read_str_mem(cur, end, ap.postcode)) return false;
+    constexpr std::size_t kFixedBytes =
+        sizeof(ap.house_num) + sizeof(ap.lon_e5) + sizeof(ap.lat_e5);
+    if (static_cast<std::size_t>(end - cur) < kFixedBytes) return false;
+    read_pod_unchecked(cur, ap.house_num);
+    read_pod_unchecked(cur, ap.lon_e5);
+    read_pod_unchecked(cur, ap.lat_e5);
     return true;
 }
 
@@ -2141,25 +2255,35 @@ AcCompiler::Result AcCompiler::compile(
 
     // LRU-like stream cache (keep up to 32 open spill streams at once to stay well below ulimit -n)
     struct StreamPool {
+        struct FileCloser {
+            void operator()(std::FILE* fp) const noexcept {
+                if (fp) std::fclose(fp);
+            }
+        };
+        using UniqueFile = std::unique_ptr<std::FILE, FileCloser>;
+
         fs::path dir;
         std::string prefix;
-        std::unordered_map<std::size_t, std::unique_ptr<std::ofstream>> open_streams;
+        std::unordered_map<std::size_t, UniqueFile> open_streams;
         std::queue<std::size_t> order;
 
-        std::ofstream& get(std::size_t id) {
+        std::FILE* get(std::size_t id) {
             auto it = open_streams.find(id);
-            if (it != open_streams.end()) return *it->second;
+            if (it != open_streams.end()) return it->second.get();
             if (open_streams.size() >= 32) {
                 std::size_t evict = order.front();
                 order.pop();
                 open_streams.erase(evict);
             }
             fs::path p = dir / (prefix + std::to_string(id) + ".bin");
-            auto os = std::make_unique<std::ofstream>(p, std::ios::binary | std::ios::app);
-            std::ofstream& ref = *os;
-            open_streams.emplace(id, std::move(os));
+            UniqueFile fp(std::fopen(p.c_str(), "ab"));
+            if (fp) {
+                std::setvbuf(fp.get(), nullptr, _IOFBF, 65536);
+            }
+            std::FILE* raw = fp.get();
+            open_streams.emplace(id, std::move(fp));
             order.push(id);
-            return ref;
+            return raw;
         }
         void close_all() { open_streams.clear(); }
     };
@@ -2337,8 +2461,8 @@ AcCompiler::Result AcCompiler::compile(
 
     for (const auto& st : states_info) {
         fs::path seg_path = spill_dir / ("seg_" + std::to_string(st.id) + ".bin");
-        std::ifstream ifs(seg_path, std::ios::binary);
-        if (!ifs.is_open()) continue;
+        MappedSpillFile seg_file;
+        if (!seg_file.open(seg_path)) continue;
 
         struct CityHeaderAccum {
             std::int64_t sum_lat = 0;
@@ -2347,8 +2471,10 @@ AcCompiler::Result AcCompiler::compile(
             std::unordered_set<std::string> streets;
         };
         std::map<std::string, CityHeaderAccum> city_map;
+        const std::uint8_t* cur = seg_file.begin();
+        const std::uint8_t* end = seg_file.end();
         SpilledSegment sseg;
-        while (read_spilled_segment(ifs, sseg)) {
+        while (read_spilled_segment(cur, end, sseg)) {
             auto& cha = city_map[sseg.city];
             cha.sum_lat += sseg.lat_e5;
             cha.sum_lon += sseg.lon_e5;
@@ -2627,8 +2753,8 @@ AcCompiler::Result AcCompiler::compile(
                                  std::vector<CitySpec>& out_cities,
                                  std::vector<IntersectionPoint>& out_intersections) {
         fs::path seg_path = spill_dir / ("seg_" + std::to_string(src_state_idx) + ".bin");
-        std::ifstream ifs(seg_path, std::ios::binary);
-        if (!ifs.is_open()) {
+        MappedSpillFile seg_file;
+        if (!seg_file.open(seg_path)) {
             // Fallback synthetic city
             CitySpec cs;
             cs.display_name = def_city;
@@ -2653,8 +2779,10 @@ AcCompiler::Result AcCompiler::compile(
         std::unordered_map<std::string, std::set<std::string>> city_zips;
         std::unordered_map<std::int64_t, std::pair<std::int32_t, std::int32_t>> node_coords;
 
+        const std::uint8_t* cur = seg_file.begin();
+        const std::uint8_t* end = seg_file.end();
         SpilledSegment sseg;
-        while (read_spilled_segment(ifs, sseg)) {
+        while (read_spilled_segment(cur, end, sseg)) {
             node_coords.emplace(sseg.start_node_id, std::make_pair(sseg.start_lat_e5, sseg.start_lon_e5));
             node_coords.emplace(sseg.end_node_id, std::make_pair(sseg.end_lat_e5, sseg.end_lon_e5));
             auto& sa = by_city[sseg.city][sseg.street];
@@ -2666,12 +2794,12 @@ AcCompiler::Result AcCompiler::compile(
                 city_zips[sseg.city].insert(sseg.postcode);
             }
         }
-        ifs.close();
+        seg_file.close();
 
         // Attach houses from addr_X.bin
         fs::path addr_path = spill_dir / ("addr_" + std::to_string(src_state_idx) + ".bin");
-        std::ifstream afs(addr_path, std::ios::binary);
-        if (afs.is_open()) {
+        MappedSpillFile addr_file;
+        if (addr_file.open(addr_path)) {
             // Build per-city lookup maps
             struct CityLookups {
                 std::map<std::string, StreetAccum>* exact = nullptr;
@@ -2740,7 +2868,9 @@ AcCompiler::Result AcCompiler::compile(
                 return px * px + py * py;
             };
 
-            while (read_spilled_addr(afs, sap)) {
+            const std::uint8_t* acur = addr_file.begin();
+            const std::uint8_t* aend = addr_file.end();
+            while (read_spilled_addr(acur, aend, sap)) {
                 StreetAccum* target = nullptr;
                 std::string matched_city = sap.city;
                 std::string sap_canon = canonical_street_key(sap.street);
