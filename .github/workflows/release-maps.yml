@@ -80,13 +80,15 @@ jobs:
             "Pre-compiled Ford SYNC 2 / MyFord Touch navigation SD card archives built from OpenStreetMap data (\`${{ steps.dates.outputs.map_date }}\`) using CLI \`${{ steps.cli.outputs.cli_tag }}\`." \
             "" \
             "### Regions Included" \
-            "- **United States**: \`us\`" \
+            "- **US East**: \`us-east\`" \
+            "- **US West**: \`us-west\`" \
             "- **Canada**: \`canada\`" \
             "- **Mexico**: \`mexico\`" \
             "- **Central America**: \`central-america\`" \
             "- **South America**: \`south-america\`" \
             "- **DACH (DE / AT / CH)**: \`dach\`" \
-            "- **France & Benelux**: \`france-benelux\`" \
+            "- **France**: \`france\`" \
+            "- **Benelux**: \`benelux\`" \
             "- **Britain & Ireland**: \`britain-and-ireland\`" \
             "- **Italy & Iberia**: \`italy-iberia\`" \
             "- **Eastern Europe**: \`eastern-europe\`" \
@@ -125,11 +127,20 @@ jobs:
     timeout-minutes: 360
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 2
       matrix:
         include:
-          - name: us
-            url: https://download.geofabrik.de/north-america/us-latest.osm.pbf
+          - name: us-east
+            url: >-
+              https://download.geofabrik.de/north-america/us-northeast-latest.osm.pbf
+              https://download.geofabrik.de/north-america/us-south-latest.osm.pbf
+            region: NA
+            subregion: NA_UC
+          - name: us-west
+            url: >-
+              https://download.geofabrik.de/north-america/us-west-latest.osm.pbf
+              https://download.geofabrik.de/north-america/us-midwest-latest.osm.pbf
+              https://download.geofabrik.de/north-america/us-pacific-latest.osm.pbf
             region: NA
             subregion: NA_UC
           - name: canada
@@ -144,9 +155,12 @@ jobs:
             url: https://download.geofabrik.de/europe/dach-latest.osm.pbf
             region: EU
             subregion: EU
-          - name: france-benelux
+          - name: france
+            url: https://download.geofabrik.de/europe/france-latest.osm.pbf
+            region: EU
+            subregion: EU
+          - name: benelux
             url: >-
-              https://download.geofabrik.de/europe/france-latest.osm.pbf
               https://download.geofabrik.de/europe/netherlands-latest.osm.pbf
               https://download.geofabrik.de/europe/belgium-latest.osm.pbf
               https://download.geofabrik.de/europe/luxembourg-latest.osm.pbf

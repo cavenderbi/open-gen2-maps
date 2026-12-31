@@ -12,13 +12,15 @@ import sys
 import urllib.request
 
 REGION_COUNTRIES = {
-    "us": {"us"},
+    "us-east": {"us"},
+    "us-west": {"us"},
     "canada": {"ca", "pm", "gl"},
     "mexico": {"mx"},
     "central-america": {"bz", "cr", "sv", "gt", "hn", "ni", "pa", "cu", "do", "ht", "jm", "pr", "tt", "bs", "bb", "ky"},
     "south-america": {"ar", "bo", "br", "cl", "co", "ec", "fk", "gf", "gy", "py", "pe", "sr", "uy", "ve"},
     "dach": {"de", "at", "ch", "li"},
-    "france-benelux": {"fr", "nl", "be", "lu", "mc"},
+    "france": {"fr", "mc"},
+    "benelux": {"nl", "be", "lu"},
     "britain-and-ireland": {"gb", "ie", "im", "gg", "je"},
     "italy-iberia": {"it", "es", "pt", "ad", "gi", "sm", "va"},
     "eastern-europe": {

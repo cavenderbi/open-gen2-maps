@@ -181,16 +181,16 @@ runs:
           fi
 
           local PART_FILE="${OUT_FILE}.part"
-          for attempt in $(seq 1 15); do
-            if curl -fSL -C - --connect-timeout 30 --speed-limit 10240 --speed-time 60 -o "$PART_FILE" "$URL"; then
+          for attempt in $(seq 1 12); do
+            if curl -fSL -A "open-gen2-maps-ci/1.0" -C - --connect-timeout 30 --speed-limit 10240 --speed-time 60 -o "$PART_FILE" "$URL"; then
               break
             fi
-            if (( attempt == 15 )); then
-              echo "Failed to download ${URL} after 15 attempts"
+            if (( attempt == 12 )); then
+              echo "Failed to download ${URL} after 12 attempts"
               return 1
             fi
-            local BACKOFF=$((15 + attempt * 10))
-            echo "Download interrupted (attempt ${attempt}/15), resuming in ${BACKOFF}s..."
+            local BACKOFF=$((30 + attempt * 30))
+            echo "Download interrupted (attempt ${attempt}/12), resuming in ${BACKOFF}s..."
             sleep "$BACKOFF"
           done
 
