@@ -151,7 +151,7 @@ TEST(CodecTest, RegionProfileAndRoutingSemantics) {
     };
     auto rcls = RoutingSemantics::classify_way(nauc, rb_tags);
     EXPECT_TRUE(rcls.routable);
-    EXPECT_EQ(rcls.form_of_way, 0); // SubType == 0
+    EXPECT_EQ(rcls.form_of_way, 4); // SubType == 4 (roundabout)
     EXPECT_NE(rcls.flags & (1u << 4), 0u); // roundabout
 
     std::unordered_map<std::string, std::string> pa_tags = {

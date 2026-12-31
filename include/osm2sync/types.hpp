@@ -111,6 +111,7 @@ struct EdgePlacement {
 struct CompileConfig {
     std::string osm_input;
     std::vector<std::string> address_files;
+    std::vector<std::string> places_files;
     std::string bounds_file;
     std::string clip_geojson;
     std::string output_card_root;
@@ -141,6 +142,7 @@ struct CompileSummary {
     std::uint32_t ac_streets = 0;
     std::uint64_t ac_bytes = 0;
     std::uint32_t poi_count = 0;
+    std::uint64_t address_points = 0;
     std::uint32_t house_points = 0;
     std::uint32_t intersections = 0;
     std::uint32_t nonbase_shards = 0;

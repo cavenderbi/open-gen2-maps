@@ -26,6 +26,7 @@
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include <iostream>
 #include <utility>
 #include <vector>
 
@@ -37,6 +38,7 @@ constexpr int kMaxCellDepth = 26;
 constexpr int kMaxNodesPerCell = 180;
 constexpr int kMaxChLevels = 5;
 constexpr int kMaxShortcutHops = 6;
+constexpr int kMaxNonbaseGroupEdges = 127;
 constexpr std::int64_t kMaxAddrMatchDistE5Sq = 25000000LL; // ~5 km^2 in 1e-5 deg units
 constexpr double kWebMercatorBound = 20037508.0;
 constexpr double kEarthRadiusMeters = 6378137.0;
@@ -328,6 +330,37 @@ int bearing7(FixedPoint from, FixedPoint to) {
     return std::min(127, std::max(0, b)) & 0x7F;
 }
 
+// Look ahead along a polyline to avoid 1-2m OSM curb/stop-line node quantization noise.
+int bearing7_endpoint(const std::vector<FixedPoint>& pts, bool from_end) {
+    if (pts.size() < 2) return 0;
+    constexpr std::int64_t kMinLookaheadSq = 15LL * 15LL; // ~15m in 1e-5 deg
+    const FixedPoint origin = from_end ? pts.back() : pts.front();
+    FixedPoint target = from_end ? pts.front() : pts.back();
+    if (!from_end) {
+        for (std::size_t i = 1; i < pts.size(); ++i) {
+            std::int64_t dlat = static_cast<std::int64_t>(pts[i].lat_e5) - origin.lat_e5;
+            std::int64_t dlon = static_cast<std::int64_t>(pts[i].lon_e5) - origin.lon_e5;
+            if (dlat * dlat + dlon * dlon >= kMinLookaheadSq) {
+                target = pts[i];
+                break;
+            }
+        }
+    } else {
+        for (std::size_t i = pts.size() - 1; i-- > 0;) {
+            std::int64_t dlat = static_cast<std::int64_t>(pts[i].lat_e5) - origin.lat_e5;
+            std::int64_t dlon = static_cast<std::int64_t>(pts[i].lon_e5) - origin.lon_e5;
+            if (dlat * dlat + dlon * dlon >= kMinLookaheadSq) {
+                target = pts[i];
+                break;
+            }
+        }
+    }
+    if (target.lat_e5 == origin.lat_e5 && target.lon_e5 == origin.lon_e5) {
+        target = from_end ? pts[pts.size() - 2] : pts[1];
+    }
+    return bearing7(origin, target);
+}
+
 std::uint8_t dir_flags_from_segment(std::uint8_t seg_flags) {
     bool ow_fwd = (seg_flags & 0x01u) != 0;
     bool ow_rev = (seg_flags & 0x02u) != 0;
@@ -336,15 +369,12 @@ std::uint8_t dir_flags_from_segment(std::uint8_t seg_flags) {
     return 3;
 }
 
-int sec8_index_for_segment(const RoadSegment& seg) {
-    std::uint8_t rt = seg.road_type;
-    if (rt <= 1) {
-        return (seg.form_of_way == 3) ? 1 : 0;
-    }
-    if (rt <= 3) {
-        return 2;
-    }
-    return 3;
+int sec8_index_for_segment(const RoadSegment& seg, std::uint8_t dir_flags) {
+    const int rt = std::min<int>(seg.road_type, 7);
+    const int fow_idx = (seg.form_of_way == 0 || seg.form_of_way == 4) ? 2 : ((seg.form_of_way == 3) ? 1 : 0);
+    const int df = dir_flags & 3;
+    const int dir_idx = (df == 1) ? 1 : ((df == 2) ? 2 : 0);
+    return (rt * 3 + fow_idx) * 3 + dir_idx;
 }
 
 int parse_house_number(const std::string& raw) {
@@ -1013,13 +1043,30 @@ BuiltCommonData build_common_data(
         add_shield_key("01" + region_numeric_country(profile) + "000000");
     }
 
-    // Sec 8: 4 road attribute flag entries (u16le)
-    std::vector<std::uint8_t> sec8 = {
-        0x01, 0x00, // 0: Highway
-        0x05, 0x00, // 1: Ramp
-        0x21, 0x03, // 2: Arterial
-        0x21, 0x00  // 3: LocalStreet
-    };
+    // Sec 8: 72 road attribute flag entries (u16le): 8 road_types x 3 FOW x 3 directions.
+    // Bits 13..12 select travel direction via DAT_1082d080 = {3, 1, 0, 2} in NavMapPluginMyGlobal.dll:
+    //   3 -> 2 (bidirectional), 1 -> 1 (forward one-way), 2 -> 0 (reverse one-way), 0 -> 3 (closed).
+    // Bits 10..8 encode priority/speed tier (1..5), bits 7..4 FOW (1=normal, 3=link, 4=roundabout),
+    // and bits 3..0 road class (1=motorway/trunk, 2=primary, 3=secondary, 4=local, 6=service).
+    static constexpr std::array<std::uint8_t, 8> kSec8RoadClass = {1, 1, 2, 3, 4, 4, 4, 6};
+    static constexpr std::array<std::uint8_t, 8> kSec8Priority = {1, 1, 2, 2, 3, 3, 4, 4};
+    static constexpr std::array<std::uint8_t, 3> kSec8Fow = {1, 3, 4};
+    static constexpr std::array<std::uint8_t, 3> kSec8Dir = {3, 1, 2};
+    std::vector<std::uint8_t> sec8;
+    sec8.reserve(8 * 3 * 3 * 2);
+    for (int rt = 0; rt < 8; ++rt) {
+        for (int fow = 0; fow < 3; ++fow) {
+            for (int dir = 0; dir < 3; ++dir) {
+                std::uint16_t val = static_cast<std::uint16_t>(
+                    (static_cast<std::uint16_t>(kSec8Dir[dir]) << 12) |
+                    (static_cast<std::uint16_t>(kSec8Priority[rt]) << 8) |
+                    (static_cast<std::uint16_t>(kSec8Fow[fow]) << 4) |
+                    static_cast<std::uint16_t>(kSec8RoadClass[rt]));
+                sec8.push_back(static_cast<std::uint8_t>(val & 0xFFu));
+                sec8.push_back(static_cast<std::uint8_t>((val >> 8) & 0xFFu));
+            }
+        }
+    }
 
     // Sec 9: 3-byte endpoint class table
     std::vector<std::uint8_t> sec9 = {0x10, 0x45, 0x00};
@@ -1043,7 +1090,7 @@ BuiltCommonData build_common_data(
         static_cast<std::uint32_t>(sec5_recs.size()),
         static_cast<std::uint32_t>(sec6_recs.size()),
         static_cast<std::uint32_t>(sec7_recs.size()),
-        4, 1
+        72, 1
     };
 
     for (int i = 0; i < 10; ++i) {
@@ -1174,31 +1221,82 @@ std::vector<std::uint8_t> encode_compressed_shortcut_body(
     return out;
 }
 
-std::vector<std::uint8_t> encode_cached_shape(const std::vector<FixedPoint>& pts, int length_m) {
-    // Sample up to 11 points
+std::vector<std::uint8_t> encode_cached_shape(
+    const std::vector<FixedPoint>& pts,
+    int /*length_m*/,
+    const std::string& debug_label = "") {
+    // Tolerance-based priority-queue Douglas-Peucker (~16m max perpendicular error, cap 128 pts).
+    constexpr double kMaxErrSq = 15.0 * 15.0; // 15e-5 deg (~16.7m)
+    constexpr std::size_t kMaxPoints = 128;
     std::vector<FixedPoint> sampled;
     if (pts.size() <= 2) {
         sampled = pts;
     } else {
-        double step_m = std::max(1.0, std::floor(std::max(1, length_m) / 10.0));
-        sampled.reserve(11);
-        sampled.push_back(pts.front());
-        double cum = 0.0;
-        double next_target = step_m;
-        for (std::size_t i = 1; i + 1 < pts.size() && sampled.size() < 10; ++i) {
-            cum += approx_meters(pts[i - 1], pts[i]);
-            if (cum >= next_target) {
-                sampled.push_back(pts[i]);
-                while (next_target <= cum) {
-                    next_target += step_m;
+        const double cos_lat = std::cos((pts.front().lat_e5 / 100000.0) * kDegToRad);
+        auto best_split = [&](std::size_t a, std::size_t b) -> std::pair<double, std::size_t> {
+            if (b <= a + 1) return {-1.0, a};
+            const double ax = pts[a].lon_e5 * cos_lat;
+            const double ay = static_cast<double>(pts[a].lat_e5);
+            const double bx = pts[b].lon_e5 * cos_lat;
+            const double by = static_cast<double>(pts[b].lat_e5);
+            const double vx = bx - ax;
+            const double vy = by - ay;
+            const double len_sq = vx * vx + vy * vy;
+            double max_d_sq = -1.0;
+            std::size_t max_i = a;
+            for (std::size_t i = a + 1; i < b; ++i) {
+                const double px = pts[i].lon_e5 * cos_lat - ax;
+                const double py = static_cast<double>(pts[i].lat_e5) - ay;
+                double d_sq = 0.0;
+                if (len_sq > 0.0) {
+                    const double cross = px * vy - py * vx;
+                    d_sq = (cross * cross) / len_sq;
+                } else {
+                    d_sq = px * px + py * py;
+                }
+                if (d_sq > max_d_sq) {
+                    max_d_sq = d_sq;
+                    max_i = i;
                 }
             }
+            return {max_d_sq, max_i};
+        };
+
+        struct Span {
+            double err_sq;
+            std::size_t a;
+            std::size_t b;
+            std::size_t split;
+            bool operator<(const Span& o) const { return err_sq < o.err_sq; }
+        };
+        std::vector<std::uint8_t> keep(pts.size(), 0);
+        keep.front() = 1;
+        keep.back() = 1;
+        std::size_t kept_count = 2;
+
+        std::priority_queue<Span> pq;
+        auto [e0, s0] = best_split(0, pts.size() - 1);
+        if (e0 > kMaxErrSq) pq.push({e0, 0, pts.size() - 1, s0});
+
+        while (!pq.empty() && kept_count < kMaxPoints) {
+            Span top = pq.top();
+            pq.pop();
+            if (top.err_sq <= kMaxErrSq) break;
+            if (keep[top.split]) continue;
+            keep[top.split] = 1;
+            ++kept_count;
+            auto [el, sl] = best_split(top.a, top.split);
+            if (el > kMaxErrSq) pq.push({el, top.a, top.split, sl});
+            auto [er, sr] = best_split(top.split, top.b);
+            if (er > kMaxErrSq) pq.push({er, top.split, top.b, sr});
         }
-        FixedPoint last = pts.back();
-        if (sampled.back().lat_e5 != last.lat_e5 || sampled.back().lon_e5 != last.lon_e5) {
-            sampled.push_back(last);
+
+        sampled.reserve(kept_count);
+        for (std::size_t i = 0; i < pts.size(); ++i) {
+            if (keep[i]) sampled.push_back(pts[i]);
         }
     }
+    (void)debug_label;
 
     std::int32_t base_lat = pts.front().lat_e5;
     std::int32_t base_lon = pts.front().lon_e5;
@@ -1898,7 +1996,24 @@ HierarchyPlan plan_hierarchy(const EdgeCache& edge_cache,
     int node_count = edge_cache.nodes->count();
     std::vector<int> dense_to_active(node_count, -1);
     std::vector<int> contracted_level(node_count, 0);
-    std::vector<std::int16_t> dense_sc_count(node_count, 0);
+    // Track total outgoing (group1) and incoming (group2) edges per node across
+    // all base edges and CH shortcuts so nonbase_node_hdr 7-bit counts stay <= 127.
+    std::vector<int> dense_out_deg(node_count, 0);
+    std::vector<int> dense_in_deg(node_count, 0);
+    for (int ei = 0; ei < edge_cache.seg_count; ++ei) {
+        int u = edge_cache.start_node_idx[ei];
+        int v = edge_cache.end_node_idx[ei];
+        if (u == v) continue;
+        std::uint8_t df = edge_cache.dir_flags[ei];
+        if ((df & 1u) != 0) {
+            ++dense_out_deg[u];
+            ++dense_in_deg[v];
+        }
+        if ((df & 2u) != 0) {
+            ++dense_out_deg[v];
+            ++dense_in_deg[u];
+        }
+    }
 
     auto create_shortcut = [&](int edge_id, int lvl, const int* steps, int step_cnt, std::uint8_t fwd_mask,
                                int start_idx, int end_idx) -> int {
@@ -2116,8 +2231,6 @@ HierarchyPlan plan_hierarchy(const EdgeCache& edge_cache,
             std::vector<std::uint8_t> locked(active_node_count, 0);
             std::vector<std::uint8_t> contracted(active_node_count, 0);
             std::vector<int> pass_shortcuts;
-            std::vector<std::int16_t> node_out_sc(active_node_count, 0);
-            std::vector<std::int16_t> node_in_sc(active_node_count, 0);
 
             auto has_locked_nbr = [&](int v) {
                 for (int p = in_head[v]; p < in_head[v + 1]; ++p) {
@@ -2313,9 +2426,11 @@ HierarchyPlan plan_hierarchy(const EdgeCache& edge_cache,
                                 w_stamp[pc.to_a] == w_cur_stamp && w_dist[pc.to_a] <= pc.cost + 1e-6) {
                                 continue;
                             }
-                            if (made.size() >= 40 || node_out_sc[pc.from_a] >= 150 || node_in_sc[pc.to_a] >= 150 ||
-                                dense_sc_count[active_to_dense[pc.from_a]] >= 200 ||
-                                dense_sc_count[active_to_dense[pc.to_a]] >= 200) {
+                            int from_d = active_to_dense[pc.from_a];
+                            int to_d = active_to_dense[pc.to_a];
+                            if (made.size() >= 40 ||
+                                dense_out_deg[from_d] >= kMaxNonbaseGroupEdges ||
+                                dense_in_deg[to_d] >= kMaxNonbaseGroupEdges) {
                                 ok = false;
                                 break;
                             }
@@ -2323,25 +2438,25 @@ HierarchyPlan plan_hierarchy(const EdgeCache& edge_cache,
                             std::uint8_t fwd_mask = static_cast<std::uint8_t>((pc.in_fwd ? 1u : 0u) | (pc.out_fwd ? 2u : 0u));
                             int sc_idx = create_shortcut(
                                 next_edge_id + static_cast<int>(made.size()),
-                                next_lvl, steps, 2, fwd_mask,
-                                active_to_dense[pc.from_a], active_to_dense[pc.to_a]);
+                                next_lvl, steps, 2, fwd_mask, from_d, to_d);
                             if (sc_idx < 0) {
                                 ok = false;
                                 break;
                             }
+                            ++dense_out_deg[from_d];
+                            ++dense_in_deg[to_d];
                             made.push_back(sc_idx);
                         }
                         if (!ok) break;
                         pi = pj;
                     }
-                    if (ok) {
+                    if (!ok) {
                         for (int sc_idx : made) {
                             const ChEdge& sc = plan.all_edges[sc_idx];
-                            ++node_out_sc[dense_to_active[sc.start_node_idx]];
-                            ++node_in_sc[dense_to_active[sc.end_node_idx]];
-                            ++dense_sc_count[sc.start_node_idx];
-                            ++dense_sc_count[sc.end_node_idx];
+                            --dense_out_deg[sc.start_node_idx];
+                            --dense_in_deg[sc.end_node_idx];
                         }
+                    } else {
                         next_edge_id += static_cast<int>(made.size());
                         pass_shortcuts.insert(pass_shortcuts.end(), made.begin(), made.end());
                         contracted[v] = 1;
@@ -2590,6 +2705,10 @@ std::vector<std::uint8_t> encode_shard(
             buf.push_back(static_cast<std::uint8_t>(((n.base_inc_out_cnt & 0xF) << 4) | (n.base_inc_in_cnt & 0xF)));
             buf.push_back(static_cast<std::uint8_t>(((total_owned & 0xF) << 4) | (static_cast<int>(n.incident_refs.size()) & 0xF)));
         } else {
+            if (n.nb_group1_count > kMaxNonbaseGroupEdges || n.nb_group2_count > kMaxNonbaseGroupEdges ||
+                n.nb_owned_g1 > n.nb_group1_count || n.nb_owned_g2 > n.nb_group2_count) {
+                throw std::runtime_error("Nonbase node edge count exceeds 7-bit header limit (127)");
+            }
             buf.push_back(static_cast<std::uint8_t>(n.nb_group1_count & 0x7F));
             buf.push_back(static_cast<std::uint8_t>(n.nb_group2_count & 0x7F));
             buf.push_back(static_cast<std::uint8_t>(n.nb_owned_g1 & 0xFF));
@@ -3132,7 +3251,10 @@ public:
     }
 
     int count() const {
-        return offsets_.empty() ? 0 : static_cast<int>(offsets_.size() - 1);
+        if (fd_ >= 0) {
+            return offsets_.empty() ? 0 : static_cast<int>(offsets_.size() - 1);
+        }
+        return static_cast<int>(offsets_.size());
     }
 
 private:
@@ -3148,6 +3270,7 @@ std::vector<std::uint8_t> build_cell_attribute_record(
     const std::vector<int>& cell_owned_edges,
     const std::vector<int>* extra_edges,
     const std::unordered_map<int, RoadSegment>& segments,
+    const std::vector<std::uint8_t>& edge_dir_flags,
     int cell_record_idx,
     std::vector<int>& edge_attr_frame_offsets,
     std::vector<int>& base_edge_attr_prefix,
@@ -3314,9 +3437,9 @@ std::vector<std::uint8_t> build_cell_attribute_record(
     write_bigend128_u_vec(rec, admin_sec.size());
     rec.insert(rec.end(), admin_sec.begin(), admin_sec.end());
 
-    auto write_frame = [&](const RoadSegment& s, const SegmentHouseRange* hr, int admin_idx) -> int {
+    auto write_frame = [&](const RoadSegment& s, std::uint8_t dir_flags, const SegmentHouseRange* hr, int admin_idx) -> int {
         std::string nm = effective_road_name(s);
-        int sec8_idx = sec8_index_for_segment(s);
+        int sec8_idx = sec8_index_for_segment(s, dir_flags);
         std::vector<std::uint8_t> fb;
         fb.push_back(static_cast<std::uint8_t>(sec8_idx & 0xFF));
         if (nm.empty() && hr == nullptr) {
@@ -3374,7 +3497,7 @@ std::vector<std::uint8_t> build_cell_attribute_record(
         const SegmentHouseRange* hr = nullptr;
         auto hit = house_ranges.find(ei);
         if (hit != house_ranges.end()) hr = &hit->second;
-        int off = write_frame(segments.at(ei), hr, cell_admin_idx[k]);
+        int off = write_frame(segments.at(ei), edge_dir_flags[ei], hr, cell_admin_idx[k]);
         edge_attr_frame_offsets[k] = off;
         base_edge_attr_prefix[ei] = off;
     }
@@ -3384,7 +3507,7 @@ std::vector<std::uint8_t> build_cell_attribute_record(
             const SegmentHouseRange* hr = nullptr;
             auto hit = house_ranges.find(bei);
             if (hit != house_ranges.end()) hr = &hit->second;
-            int off = write_frame(segments.at(bei), hr, extra_admin_idx[k]);
+            int off = write_frame(segments.at(bei), edge_dir_flags[bei], hr, extra_admin_idx[k]);
             std::uint64_t key = (static_cast<std::uint64_t>(cell_record_idx) << 32) | static_cast<std::uint32_t>(bei);
             cross_cell_attr_prefix[key] = off;
         }
@@ -3604,7 +3727,8 @@ std::int64_t point_to_segment_dist_sq(std::int32_t p_lat, std::int32_t p_lon, Fi
 }
 
 std::uint64_t compute_level0_budget(std::int64_t max_edge_m) {
-    return static_cast<std::uint64_t>(std::max<std::int64_t>(10, (max_edge_m + 99) / 100));
+    // Allow at least 15 km at level 0 so highway / rural base nodes can always reach a fam>=1 node.
+    return static_cast<std::uint64_t>(std::max<std::int64_t>(150, (max_edge_m + 99) / 100));
 }
 
 void merge_degree2_segments(
@@ -3616,9 +3740,12 @@ void merge_degree2_segments(
     std::unordered_map<int, ViaTurnRules>& via_turn_rules,
     std::unordered_map<std::int64_t, std::vector<int>>& way_to_edges,
     std::unordered_map<int, std::vector<int>>& left_nums_by_seg,
-    std::unordered_map<int, std::vector<int>>& right_nums_by_seg) {
+    std::unordered_map<int, std::vector<int>>& right_nums_by_seg,
+    std::vector<int>& pre_to_post_ei) {
     const int n_segs = edge_cache.seg_count;
     const int n_nodes = node_table.count();
+    pre_to_post_ei.resize(static_cast<std::size_t>(std::max(0, n_segs)));
+    for (int i = 0; i < n_segs; ++i) pre_to_post_ei[i] = i;
     if (n_segs < 2 || n_nodes == 0) return;
 
     std::vector<std::uint8_t> edge_locked(n_segs, 0);
@@ -3702,6 +3829,7 @@ void merge_degree2_segments(
     EdgeCache new_ec;
     new_ec.reserve_for_streaming(static_cast<std::size_t>(n_segs), edge_cache.nodes);
     std::vector<int> old_to_new(n_segs, -1);
+    std::vector<std::uint8_t> old_flipped(n_segs, 0);
 
     auto emit_chain_from = [&](int start_node, int first_ei) {
         consumed[first_ei] = 1;
@@ -3710,6 +3838,8 @@ void merge_degree2_segments(
         int v = (edge_cache.start_node_idx[first_ei] == u)
             ? edge_cache.end_node_idx[first_ei]
             : edge_cache.start_node_idx[first_ei];
+        std::vector<std::pair<int, bool>> chain_eis;
+        chain_eis.emplace_back(first_ei, edge_cache.start_node_idx[first_ei] != u);
 
         RoadSegment cur = seg_store->get(first_ei);
         std::uint8_t cur_df = edge_cache.dir_flags[first_ei];
@@ -3740,6 +3870,7 @@ void merge_degree2_segments(
                 cur.flags = (cur_df == 3) ? 0u : 1u;
                 cur_len += nxt_len;
                 consumed[ej] = 1;
+                chain_eis.emplace_back(ej, edge_cache.start_node_idx[ej] != v);
                 cur_ei = ej;
                 v = w;
             }
@@ -3747,9 +3878,11 @@ void merge_degree2_segments(
 
         int out_s = (cur.start_node_id == node_table.node_ids[u]) ? u : v;
         int out_e = (out_s == u) ? v : u;
+        bool out_flipped = (out_s != u);
         int new_ei = merged_store->append(cur);
-        if (cur_ei == first_ei) {
-            old_to_new[first_ei] = new_ei;
+        for (const auto& [old_ei, f] : chain_eis) {
+            old_to_new[old_ei] = new_ei;
+            old_flipped[old_ei] = static_cast<std::uint8_t>((f != out_flipped) ? 1 : 0);
         }
         new_ec.push_edge(out_s, out_e, cur_len, cur_b1, cur_b2, cur_df, cur_spd);
         auto ov_it = edge_cache.endpoint_overrides.find(first_ei);
@@ -3795,17 +3928,23 @@ void merge_degree2_segments(
             if (te >= 0 && te < n_segs && old_to_new[te] >= 0) te = old_to_new[te];
         }
     }
-    auto remap_nums = [&](std::unordered_map<int, std::vector<int>>& m) {
-        std::unordered_map<int, std::vector<int>> out;
-        out.reserve(m.size());
-        for (auto& [ei, vec] : m) {
-            int nei = (ei >= 0 && ei < n_segs && old_to_new[ei] >= 0) ? old_to_new[ei] : ei;
-            out.emplace(nei, std::move(vec));
+    std::unordered_map<int, std::vector<int>> new_left, new_right;
+    new_left.reserve(left_nums_by_seg.size());
+    new_right.reserve(right_nums_by_seg.size());
+    auto append_nums = [&](const std::unordered_map<int, std::vector<int>>& src, bool is_left) {
+        for (const auto& [ei, vec] : src) {
+            bool valid = (ei >= 0 && ei < n_segs && old_to_new[ei] >= 0);
+            int nei = valid ? old_to_new[ei] : ei;
+            bool flip = valid && (old_flipped[ei] != 0);
+            auto& dst = (is_left != flip) ? new_left[nei] : new_right[nei];
+            dst.insert(dst.end(), vec.begin(), vec.end());
         }
-        m = std::move(out);
     };
-    remap_nums(left_nums_by_seg);
-    remap_nums(right_nums_by_seg);
+    append_nums(left_nums_by_seg, true);
+    append_nums(right_nums_by_seg, false);
+    left_nums_by_seg = std::move(new_left);
+    right_nums_by_seg = std::move(new_right);
+    pre_to_post_ei = std::move(old_to_new);
 }
 
 } // namespace
@@ -4051,9 +4190,10 @@ LmoreCompiler::Result LmoreCompiler::build_to_directory(
         }
     }
     node_table.drop_lookup_index();
+    std::vector<int> pre_to_post_ei;
     merge_degree2_segments(
         work_path, seg_store, edge_cache, node_table, is_restricted_via,
-        via_turn_rules, way_to_edges, left_nums_by_seg, right_nums_by_seg);
+        via_turn_rules, way_to_edges, left_nums_by_seg, right_nums_by_seg, pre_to_post_ei);
     edge_cache.build_adjacency_csr();
 
     // 5-level CH contraction
@@ -4073,7 +4213,7 @@ LmoreCompiler::Result LmoreCompiler::build_to_directory(
 
     // Re-orient promoted->base edges so fam-0 endpoint owns them in data.binary0
     bool any_flipped = false;
-    for (int ei = 0; ei < seg_count; ++ei) {
+    for (int ei = 0; ei < edge_cache.seg_count; ++ei) {
         int s = edge_cache.start_node_idx[ei];
         int e = edge_cache.end_node_idx[ei];
         if (ch_plan.family_of(s) > 0 && ch_plan.family_of(e) == 0) {
@@ -4335,10 +4475,9 @@ LmoreCompiler::Result LmoreCompiler::build_to_directory(
                 }
             }
         }
-
         std::vector<int> edge_attr_frame_offsets;
         out.attr_zlib = build_cell_attribute_record(
-            cell_owned_edges, extra_ptr, cell_segs, cell.record_idx,
+            cell_owned_edges, extra_ptr, cell_segs, edge_cache.dir_flags, cell.record_idx,
             edge_attr_frame_offsets, base_edge_attr_prefix, out.cross_cell_attr_prefix,
             house_ranges, profile, cfg, common_data, huff_tables);
 
@@ -4375,8 +4514,8 @@ LmoreCompiler::Result LmoreCompiler::build_to_directory(
                 int len_m = edge_cache.length_metres[ei];
                 max_out_m = std::max(max_out_m, len_m);
                 auto pts = edge_cache.oriented_points(ei, cell_segs.at(ei).points);
-                int owner_b = bearing7(pts.front(), pts[1]);
-                int opp_b = bearing7(pts.back(), pts[pts.size() - 2]);
+                int owner_b = bearing7_endpoint(pts, false);
+                int opp_b = bearing7_endpoint(pts, true);
 
                 int end_n = edge_cache.end_node_idx[ei];
                 NonbaseNodePlan* target_plan = !promoted_base_nodes[node_idx] ? lowest_promoted_plan[end_n] : nullptr;
@@ -4391,6 +4530,7 @@ LmoreCompiler::Result LmoreCompiler::build_to_directory(
 
                 bool has_len_ext = (len_m > 9999);
                 if (has_len_ext) {
+                    const std::string& nm = cell_segs.at(ei).name;
                     out.has_deferred = true;
                     out.deferred_bodies.push_back(DeferredCachedBody{
                         local_ord,
@@ -4404,7 +4544,8 @@ LmoreCompiler::Result LmoreCompiler::build_to_directory(
                         len_m,
                         attr_prefix,
                         tails,
-                        encode_cached_shape(pts, len_m)
+                        encode_cached_shape(
+                            pts, len_m, nm.empty() ? ("base_edge#" + std::to_string(ei)) : nm)
                     });
                     sn.owned_bodies.emplace_back();
                 } else {
@@ -4725,10 +4866,14 @@ LmoreCompiler::Result LmoreCompiler::build_to_directory(
                     std::uint64_t len_ext_off = 0;
                     if (has_len_ext) {
                         auto poly = assemble_polyline(oe.edge_vec_idx, bearing_fwd);
-                        owner_b = bearing7(poly.front(), poly[1]);
-                        opp_b = bearing7(poly.back(), poly[poly.size() - 2]);
+                        owner_b = bearing7_endpoint(poly, false);
+                        opp_b = bearing7_endpoint(poly, true);
                         len_ext_off = cached_shape_out.position();
-                        cached_shape_out.write_vec(encode_cached_shape(poly, e.length_metres));
+                        std::string lbl = (e.level == 0)
+                            ? seg_store->get(e.base_edge_idx).name
+                            : ("shortcut_L" + std::to_string(e.level));
+                        if (lbl.empty()) lbl = "edge#" + std::to_string(oe.edge_vec_idx);
+                        cached_shape_out.write_vec(encode_cached_shape(poly, e.length_metres, lbl));
                     } else {
                         auto [ob, opb] = compute_endpoint_bearings(oe.edge_vec_idx, bearing_fwd);
                         owner_b = ob;
@@ -4894,15 +5039,22 @@ LmoreCompiler::Result LmoreCompiler::build_to_directory(
         write_u16_le_vec(res.acc_weights_binary, static_cast<std::uint16_t>(acc_raw));
     }
 
-    // Write edge_placements.bin
+    // Write edge_placements.bin indexed by pre-merge road_idx for AcCompiler
+    std::vector<EdgePlacement> pre_merge_placements(static_cast<std::size_t>(seg_count), EdgePlacement{0xFFFFFFFFu, 0, 0});
+    for (int pre_ei = 0; pre_ei < seg_count; ++pre_ei) {
+        int post_ei = (pre_ei < static_cast<int>(pre_to_post_ei.size())) ? pre_to_post_ei[pre_ei] : -1;
+        if (post_ei >= 0 && post_ei < static_cast<int>(edge_placements.size())) {
+            pre_merge_placements[pre_ei] = edge_placements[post_ei];
+        }
+    }
     std::filesystem::path placements_path = work_path / "edge_placements.bin";
     {
         std::ofstream pout(placements_path, std::ios::binary | std::ios::trunc);
         if (!pout) {
             throw std::runtime_error("Failed to open edge_placements.bin for writing");
         }
-        pout.write(reinterpret_cast<const char*>(edge_placements.data()),
-                   static_cast<std::streamsize>(edge_placements.size() * sizeof(EdgePlacement)));
+        pout.write(reinterpret_cast<const char*>(pre_merge_placements.data()),
+                   static_cast<std::streamsize>(pre_merge_placements.size() * sizeof(EdgePlacement)));
     }
     res.placements_file = placements_path.string();
     return res;

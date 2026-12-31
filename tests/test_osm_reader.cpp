@@ -1,4 +1,5 @@
 #include "osm2sync/osm_reader.hpp"
+#include "osm2sync/packager.hpp"
 #include "osm2sync/tile_spiller.hpp"
 
 #include <gtest/gtest.h>
@@ -211,6 +212,109 @@ TEST(OsmReaderTest, OpenAddressesCsvAndGeoJsonIngestion) {
     }
     EXPECT_TRUE(found_410);
     EXPECT_TRUE(found_420);
+
+    fs::remove_all(tmp_dir);
+}
+
+TEST(OsmReaderTest, OverturePlacesGeoJsonIngestionAndDeduplication) {
+    namespace fs = std::filesystem;
+    fs::path tmp_dir = fs::temp_directory_path() / "osm2sync_test_places";
+    fs::remove_all(tmp_dir);
+    fs::create_directories(tmp_dir / "work");
+
+    fs::path places_path = tmp_dir / "places.geojson";
+    {
+        std::ofstream out(places_path);
+        // 1. Duplicate of existing OSM POI (within ~50m, same normalized name -> skipped)
+        out << "{\"type\":\"Feature\",\"geometry\":{\"type\":\"Point\",\"coordinates\":[-81.13595,35.27775]},"
+               "\"properties\":{\"names\":{\"primary\":\"Waffle House\"},\"categories\":{\"primary\":\"breakfast_and_brunch_restaurant\"},"
+               "\"confidence\":0.95}}\n";
+        // 2. Closed POI -> skipped
+        out << "{\"type\":\"Feature\",\"geometry\":{\"type\":\"Point\",\"coordinates\":[-81.13500,35.27600]},"
+               "\"properties\":{\"names\":{\"primary\":\"Closed Diner\"},\"categories\":{\"primary\":\"restaurant\"},"
+               "\"operating_status\":\"closed\",\"confidence\":0.95}}\n";
+        // 3. Low confidence -> skipped
+        out << "{\"type\":\"Feature\",\"geometry\":{\"type\":\"Point\",\"coordinates\":[-81.13510,35.27610]},"
+               "\"properties\":{\"names\":{\"primary\":\"Low Conf Cafe\"},\"categories\":{\"primary\":\"cafe\"},"
+               "\"confidence\":0.25}}\n";
+        // 4. Valid Overture POI (IHOP on Cox Rd) -> ingested
+        out << "{\"type\":\"Feature\",\"geometry\":{\"type\":\"Point\",\"coordinates\":[-81.13412,35.27576]},"
+               "\"properties\":{\"names\":{\"primary\":\"IHOP\"},\"categories\":{\"primary\":\"breakfast_and_brunch_restaurant\"},"
+               "\"confidence\":0.92,\"operating_status\":\"open\","
+               "\"phones\":[\"+1-704-555-0199\"],\"websites\":[\"https://www.ihop.com\"],"
+               "\"brand\":{\"names\":{\"primary\":\"IHOP\"}},"
+               "\"addresses\":[{\"freeform\":\"920 Cox Rd\",\"locality\":\"Gastonia\",\"region\":\"NC\",\"postcode\":\"28054\",\"country\":\"US\"}]}}\n";
+    }
+
+    AdminSpatialIndex admin_idx;
+    admin_idx.build_index();
+
+    CompileConfig cfg;
+    cfg.work_dir = (tmp_dir / "work").string();
+    cfg.places_files = {places_path.string()};
+
+    OsmDatasetSummary summary;
+    summary.work_dir = cfg.work_dir;
+    summary.num_buckets = 4;
+
+    PoiRecord existing;
+    existing.osm_id = 555;
+    existing.lat_e5 = 3527778;
+    existing.lon_e5 = -8113594;
+    existing.name = "Waffle House";
+    existing.category_key = "amenity";
+    existing.category_val = "restaurant";
+
+    std::size_t added = OsmReader::ingest_places(cfg, summary, admin_idx, {existing});
+    EXPECT_EQ(added, 1u);
+    EXPECT_EQ(summary.pois, 2u);
+
+    std::vector<PoiRecord> all_pois;
+    for (int b = 0; b < summary.num_buckets; ++b) {
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "poi_%03d.bin", b);
+        std::vector<PoiRecord> bucket;
+        if (TileSpillReader::read_pois((tmp_dir / "work" / buf).string(), bucket)) {
+            all_pois.insert(all_pois.end(), bucket.begin(), bucket.end());
+        }
+    }
+    ASSERT_EQ(all_pois.size(), 2u);
+
+    bool found_ihop = false;
+    for (const auto& p : all_pois) {
+        if (p.name == "IHOP") {
+            found_ihop = true;
+            EXPECT_EQ(p.category_key, "amenity");
+            EXPECT_EQ(p.category_val, "restaurant");
+            EXPECT_EQ(p.house_number, "920");
+            EXPECT_EQ(p.street, "Cox Rd");
+            EXPECT_EQ(p.city, "Gastonia");
+            EXPECT_EQ(p.state, "NC");
+            EXPECT_EQ(p.postcode, "28054");
+            EXPECT_EQ(p.phone, "+1-704-555-0199");
+            EXPECT_EQ(p.brand, "IHOP");
+        }
+    }
+    EXPECT_TRUE(found_ihop);
+
+    fs::remove_all(tmp_dir);
+}
+
+TEST(OsmReaderTest, PackagerWritesLicensesTxtForEnabledSources) {
+    namespace fs = std::filesystem;
+    fs::path tmp_dir = fs::temp_directory_path() / "osm2sync_test_licenses";
+    fs::remove_all(tmp_dir);
+    fs::create_directories(tmp_dir);
+
+    Packager::write_licenses_txt(tmp_dir.string(), true, true);
+    std::ifstream in(tmp_dir / "LICENSES.txt");
+    ASSERT_TRUE(in.is_open());
+    std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    EXPECT_NE(content.find("OpenStreetMap"), std::string::npos);
+    EXPECT_NE(content.find("ODbL 1.0"), std::string::npos);
+    EXPECT_NE(content.find("OpenAddresses"), std::string::npos);
+    EXPECT_NE(content.find("Overture Maps Places"), std::string::npos);
+    EXPECT_NE(content.find("CDLA-Permissive-2.0"), std::string::npos);
 
     fs::remove_all(tmp_dir);
 }

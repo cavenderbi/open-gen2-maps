@@ -45,7 +45,7 @@ public:
 
     // Abbreviate street directional prefixes/suffixes and USPS street-type suffixes
     // (e.g. "South Main Street" -> "S Main St", "North Street" -> "North St").
-    static std::string abbreviate_street_name(std::string_view raw);
+    static std::string abbreviate_street_name(std::string_view raw, bool abbreviate_leading_dir = true);
 
     // Uppercase canonical street key with directionals and street-type suffixes abbreviated
     // and punctuation stripped (e.g. "South Point Road" -> "S POINT RD").

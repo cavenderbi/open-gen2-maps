@@ -1542,6 +1542,420 @@ std::uint64_t hash_addr_key(const AddressPoint& ap) {
     return h;
 }
 
+std::string to_lower_ascii(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    for (unsigned char c : s) {
+        out.push_back(static_cast<char>(std::tolower(c)));
+    }
+    return out;
+}
+
+std::uint64_t hash_poi_cell_key(std::int32_t cell_lat, std::int32_t cell_lon, const std::string& name) {
+    std::uint64_t h = 14695981039346656037ULL;
+    auto mix = [&](std::uint64_t v) {
+        h ^= v;
+        h *= 1099511628211ULL;
+    };
+    for (unsigned char c : name) {
+        if (std::isalnum(c)) {
+            mix(static_cast<unsigned char>(std::tolower(c)));
+        }
+    }
+    mix(0xff);
+    mix(static_cast<std::uint64_t>(static_cast<std::int64_t>(cell_lat)));
+    mix(static_cast<std::uint64_t>(static_cast<std::int64_t>(cell_lon)));
+    return h;
+}
+
+bool poi_seen_near(const std::unordered_set<std::uint64_t>& seen,
+                   std::int32_t lat_e5, std::int32_t lon_e5, const std::string& name) {
+    std::int32_t clat = lat_e5 / 100;
+    std::int32_t clon = lon_e5 / 100;
+    for (std::int32_t dlat = -1; dlat <= 1; ++dlat) {
+        for (std::int32_t dlon = -1; dlon <= 1; ++dlon) {
+            if (seen.find(hash_poi_cell_key(clat + dlat, clon + dlon, name)) != seen.end()) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void mark_poi_seen(std::unordered_set<std::uint64_t>& seen,
+                   std::int32_t lat_e5, std::int32_t lon_e5, const std::string& name) {
+    seen.insert(hash_poi_cell_key(lat_e5 / 100, lon_e5 / 100, name));
+}
+
+bool parse_geojson_point_coords(const std::string& line, double& lat, double& lon) {
+    std::size_t cp = line.find("\"coordinates\"");
+    if (cp == std::string::npos) return false;
+    std::size_t lb = line.find('[', cp);
+    std::size_t rb = (lb == std::string::npos) ? std::string::npos : line.find(']', lb);
+    if (rb == std::string::npos) return false;
+    std::string coords = line.substr(lb + 1, rb - lb - 1);
+    std::size_t comma = coords.find(',');
+    if (comma == std::string::npos) return false;
+    lon = std::strtod(coords.substr(0, comma).c_str(), nullptr);
+    lat = std::strtod(coords.substr(comma + 1).c_str(), nullptr);
+    return std::isfinite(lat) && std::isfinite(lon) &&
+           lat >= -90.0 && lat <= 90.0 && lon >= -180.0 && lon <= 180.0 &&
+           !(lat == 0.0 && lon == 0.0);
+}
+
+std::string extract_json_str_range(const std::string& line, std::size_t from, std::size_t to, const char* key) {
+    std::string pat = std::string("\"") + key + "\"";
+    std::size_t p = line.find(pat, from);
+    if (p == std::string::npos || p >= to) return {};
+    p = line.find(':', p + pat.size());
+    if (p == std::string::npos || p >= to) return {};
+    ++p;
+    while (p < to && (line[p] == ' ' || line[p] == '\t')) ++p;
+    if (p >= to || line[p] != '"') return {};
+    ++p;
+    std::string out;
+    while (p < to && line[p] != '"') {
+        if (line[p] == '\\' && p + 1 < to) {
+            out.push_back(line[p + 1]);
+            p += 2;
+        } else {
+            out.push_back(line[p++]);
+        }
+    }
+    return out;
+}
+
+std::string extract_json_str(const std::string& line, const char* key) {
+    return extract_json_str_range(line, 0, line.size(), key);
+}
+
+bool find_json_object_range(const std::string& line, const char* key, std::size_t& out_start, std::size_t& out_end) {
+    std::string pat = std::string("\"") + key + "\"";
+    std::size_t p = line.find(pat);
+    if (p == std::string::npos) return false;
+    p = line.find(':', p + pat.size());
+    if (p == std::string::npos) return false;
+    ++p;
+    while (p < line.size() && (line[p] == ' ' || line[p] == '\t')) ++p;
+    if (p >= line.size() || (line[p] != '{' && line[p] != '[')) return false;
+    char open_ch = line[p];
+    char close_ch = (open_ch == '{') ? '}' : ']';
+    int depth = 0;
+    bool in_str = false;
+    for (std::size_t i = p; i < line.size(); ++i) {
+        char c = line[i];
+        if (c == '\\' && in_str) {
+            ++i;
+            continue;
+        }
+        if (c == '"') {
+            in_str = !in_str;
+            continue;
+        }
+        if (in_str) continue;
+        if (c == open_ch) ++depth;
+        else if (c == close_ch) {
+            --depth;
+            if (depth == 0) {
+                out_start = p;
+                out_end = i + 1;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+std::string extract_json_first_array_str(const std::string& line, const char* key) {
+    std::size_t s = 0, e = 0;
+    if (!find_json_object_range(line, key, s, e)) return {};
+    std::size_t q1 = line.find('"', s + 1);
+    if (q1 == std::string::npos || q1 >= e) return {};
+    ++q1;
+    std::string out;
+    while (q1 < e && line[q1] != '"') {
+        if (line[q1] == '\\' && q1 + 1 < e) {
+            out.push_back(line[q1 + 1]);
+            q1 += 2;
+        } else {
+            out.push_back(line[q1++]);
+        }
+    }
+    return out;
+}
+
+bool extract_json_number(const std::string& line, const char* key, double& out) {
+    std::string pat = std::string("\"") + key + "\"";
+    std::size_t p = line.find(pat);
+    if (p == std::string::npos) return false;
+    p = line.find(':', p + pat.size());
+    if (p == std::string::npos) return false;
+    ++p;
+    while (p < line.size() && (line[p] == ' ' || line[p] == '\t')) ++p;
+    if (p >= line.size() || (!std::isdigit(static_cast<unsigned char>(line[p])) && line[p] != '-' && line[p] != '.')) {
+        return false;
+    }
+    char* endp = nullptr;
+    out = std::strtod(line.c_str() + p, &endp);
+    return endp != (line.c_str() + p) && std::isfinite(out);
+}
+
+template <typename Fn>
+void for_each_input_file(const std::vector<std::string>& paths,
+                         const std::vector<std::string>& exts,
+                         Fn&& fn) {
+    auto has_allowed_ext = [&](const std::filesystem::path& p) {
+        std::string ext = to_lower_ascii(p.extension().string());
+        for (const auto& e : exts) {
+            if (ext == e) return true;
+        }
+        return false;
+    };
+    for (const auto& raw_path : paths) {
+        std::error_code ec;
+        std::filesystem::path p(raw_path);
+        if (std::filesystem::is_directory(p, ec)) {
+            for (const auto& ent : std::filesystem::recursive_directory_iterator(p, ec)) {
+                if (!ent.is_regular_file(ec)) continue;
+                if (has_allowed_ext(ent.path())) {
+                    fn(ent.path());
+                }
+            }
+        } else if (std::filesystem::is_regular_file(p, ec)) {
+            fn(p);
+        }
+    }
+}
+
+std::pair<std::string, std::string> map_overture_category_to_osm(const std::string& raw_cat) {
+    std::string c = to_lower_ascii(trim_str(raw_cat));
+    if (c.empty()) return {"amenity", "restaurant"};
+    static const std::unordered_map<std::string, std::pair<std::string, std::string>> kExact = {
+        {"restaurant", {"amenity", "restaurant"}},
+        {"american_restaurant", {"amenity", "restaurant"}},
+        {"breakfast_and_brunch_restaurant", {"amenity", "restaurant"}},
+        {"diner", {"amenity", "restaurant"}},
+        {"steakhouse", {"amenity", "restaurant"}},
+        {"seafood_restaurant", {"amenity", "restaurant"}},
+        {"italian_restaurant", {"amenity", "restaurant"}},
+        {"mexican_restaurant", {"amenity", "restaurant"}},
+        {"chinese_restaurant", {"amenity", "restaurant"}},
+        {"japanese_restaurant", {"amenity", "restaurant"}},
+        {"pizza_restaurant", {"amenity", "restaurant"}},
+        {"fast_food_restaurant", {"amenity", "fast_food"}},
+        {"burger_restaurant", {"amenity", "fast_food"}},
+        {"sandwich_shop", {"amenity", "fast_food"}},
+        {"cafe", {"amenity", "cafe"}},
+        {"coffee_shop", {"amenity", "cafe"}},
+        {"bakery", {"shop", "bakery"}},
+        {"ice_cream_shop", {"amenity", "ice_cream"}},
+        {"bar", {"amenity", "bar"}},
+        {"pub", {"amenity", "pub"}},
+        {"brewery", {"amenity", "pub"}},
+        {"gas_station", {"amenity", "fuel"}},
+        {"ev_charging_station", {"amenity", "charging_station"}},
+        {"car_wash", {"amenity", "car_wash"}},
+        {"automotive_repair", {"shop", "car_repair"}},
+        {"auto_repair", {"shop", "car_repair"}},
+        {"car_dealer", {"shop", "car"}},
+        {"auto_parts_store", {"shop", "car_parts"}},
+        {"tire_dealer", {"shop", "tyres"}},
+        {"parking", {"amenity", "parking"}},
+        {"grocery_store", {"shop", "supermarket"}},
+        {"supermarket", {"shop", "supermarket"}},
+        {"convenience_store", {"shop", "convenience"}},
+        {"pharmacy", {"amenity", "pharmacy"}},
+        {"drugstore", {"amenity", "pharmacy"}},
+        {"hospital", {"amenity", "hospital"}},
+        {"medical_center", {"amenity", "clinic"}},
+        {"clinic", {"amenity", "clinic"}},
+        {"dentist", {"amenity", "dentist"}},
+        {"veterinarian", {"amenity", "veterinary"}},
+        {"hotel", {"tourism", "hotel"}},
+        {"motel", {"tourism", "motel"}},
+        {"resort", {"tourism", "resort"}},
+        {"bank", {"amenity", "bank"}},
+        {"atm", {"amenity", "atm"}},
+        {"post_office", {"amenity", "post_office"}},
+        {"police_station", {"amenity", "police"}},
+        {"fire_station", {"amenity", "fire_station"}},
+        {"library", {"amenity", "library"}},
+        {"school", {"amenity", "school"}},
+        {"college_university", {"amenity", "university"}},
+        {"university", {"amenity", "university"}},
+        {"church_cathedral", {"amenity", "place_of_worship"}},
+        {"place_of_worship", {"amenity", "place_of_worship"}},
+        {"shopping_mall", {"shop", "mall"}},
+        {"department_store", {"shop", "department_store"}},
+        {"hardware_store", {"shop", "hardware"}},
+        {"home_improvement_store", {"shop", "doityourself"}},
+        {"clothing_store", {"shop", "clothes"}},
+        {"electronics_store", {"shop", "electronics"}},
+        {"bookstore", {"shop", "books"}},
+        {"liquor_store", {"shop", "alcohol"}},
+        {"movie_theater", {"amenity", "cinema"}},
+        {"cinema", {"amenity", "cinema"}},
+        {"park", {"leisure", "park"}},
+        {"golf_course", {"leisure", "golf_course"}},
+        {"gym", {"leisure", "fitness_centre"}},
+        {"fitness_center", {"leisure", "fitness_centre"}},
+        {"hair_salon", {"shop", "hairdresser"}},
+        {"barber_shop", {"shop", "hairdresser"}},
+        {"laundromat", {"shop", "laundry"}},
+        {"dry_cleaner", {"shop", "dry_cleaning"}},
+        {"airport", {"aeroway", "aerodrome"}},
+    };
+    if (auto it = kExact.find(c); it != kExact.end()) {
+        return it->second;
+    }
+    if (c.find("fast_food") != std::string::npos) return {"amenity", "fast_food"};
+    if (c.find("restaurant") != std::string::npos) return {"amenity", "restaurant"};
+    if (c.find("coffee") != std::string::npos || c.find("cafe") != std::string::npos) return {"amenity", "cafe"};
+    if (c.find("gas") != std::string::npos || c.find("fuel") != std::string::npos) return {"amenity", "fuel"};
+    if (c.find("hotel") != std::string::npos || c.find("motel") != std::string::npos) return {"tourism", "hotel"};
+    if (c.find("hospital") != std::string::npos) return {"amenity", "hospital"};
+    if (c.find("clinic") != std::string::npos || c.find("doctor") != std::string::npos) return {"amenity", "clinic"};
+    if (c.find("pharmacy") != std::string::npos) return {"amenity", "pharmacy"};
+    if (c.find("grocery") != std::string::npos || c.find("supermarket") != std::string::npos) return {"shop", "supermarket"};
+    if (c.find("bank") != std::string::npos) return {"amenity", "bank"};
+    if (c.find("school") != std::string::npos) return {"amenity", "school"};
+    if (c.find("park") != std::string::npos) return {"leisure", "park"};
+    if (c.find("store") != std::string::npos || c.find("shop") != std::string::npos) return {"shop", "variety_store"};
+    return {"amenity", "restaurant"};
+}
+
+void split_freeform_address(const std::string& freeform, std::string& out_num, std::string& out_street) {
+    std::string s = collapse_spaces(freeform);
+    if (s.empty()) return;
+    std::size_t sp = s.find(' ');
+    if (sp == std::string::npos) {
+        out_street = s;
+        return;
+    }
+    std::string first = s.substr(0, sp);
+    bool has_digit = false;
+    for (unsigned char c : first) {
+        if (std::isdigit(c)) {
+            has_digit = true;
+            break;
+        }
+    }
+    if (has_digit) {
+        out_num = first;
+        out_street = collapse_spaces(s.substr(sp + 1));
+    } else {
+        out_street = s;
+    }
+}
+
+std::size_t ingest_places_with_spiller(
+    const CompileConfig& cfg,
+    OsmDatasetSummary& summary,
+    const AdminSpatialIndex& admin_index,
+    std::unordered_set<std::uint64_t>& seen_pois,
+    TileSpillWriter& poi_spiller) {
+    if (cfg.places_files.empty()) return 0;
+
+    std::size_t added = 0;
+    std::int64_t next_synthetic_id = -1000000000LL;
+
+    auto ingest_file = [&](const std::filesystem::path& p) {
+        std::ifstream in(p);
+        if (!in) return;
+        std::string line;
+        while (std::getline(in, line)) {
+            double lat = 0.0, lon = 0.0;
+            if (!parse_geojson_point_coords(line, lat, lon)) continue;
+
+            std::string status = to_lower_ascii(trim_str(extract_json_str(line, "operating_status")));
+            if (status == "closed" || status == "permanently_closed") continue;
+
+            double conf = 1.0;
+            if (extract_json_number(line, "confidence", conf) && conf < 0.5) continue;
+
+            std::string name;
+            std::size_t ns = 0, ne = 0;
+            if (find_json_object_range(line, "names", ns, ne)) {
+                name = extract_json_str_range(line, ns, ne, "primary");
+            }
+            if (name.empty()) name = extract_json_str(line, "name");
+            name = collapse_spaces(name);
+            if (name.empty()) continue;
+
+            std::int32_t lat_e5 = static_cast<std::int32_t>(std::llround(lat * 1e5));
+            std::int32_t lon_e5 = static_cast<std::int32_t>(std::llround(lon * 1e5));
+            if (poi_seen_near(seen_pois, lat_e5, lon_e5, name)) continue;
+            mark_poi_seen(seen_pois, lat_e5, lon_e5, name);
+
+            std::string raw_cat;
+            std::size_t cs = 0, ce = 0;
+            if (find_json_object_range(line, "categories", cs, ce)) {
+                raw_cat = extract_json_str_range(line, cs, ce, "primary");
+            }
+            if (raw_cat.empty() && find_json_object_range(line, "taxonomy", cs, ce)) {
+                raw_cat = extract_json_str_range(line, cs, ce, "primary");
+            }
+            if (raw_cat.empty()) raw_cat = extract_json_str(line, "basic_category");
+            if (raw_cat.empty()) raw_cat = extract_json_str(line, "category");
+            auto [cat_key, cat_val] = map_overture_category_to_osm(raw_cat);
+
+            PoiRecord poi;
+            poi.osm_id = next_synthetic_id--;
+            poi.lat_e5 = lat_e5;
+            poi.lon_e5 = lon_e5;
+            poi.name = std::move(name);
+            poi.category_key = std::move(cat_key);
+            poi.category_val = std::move(cat_val);
+            poi.phone = trim_str(extract_json_first_array_str(line, "phones"));
+            if (poi.phone.empty()) poi.phone = trim_str(extract_json_str(line, "phone"));
+            poi.website = trim_str(extract_json_first_array_str(line, "websites"));
+            if (poi.website.empty()) poi.website = trim_str(extract_json_str(line, "website"));
+
+            std::size_t bs = 0, be = 0;
+            if (find_json_object_range(line, "brand", bs, be)) {
+                poi.brand = trim_str(extract_json_str_range(line, bs, be, "primary"));
+            }
+            if (poi.brand.empty()) poi.brand = trim_str(extract_json_str(line, "brand"));
+
+            std::size_t as = 0, ae = 0;
+            if (find_json_object_range(line, "addresses", as, ae)) {
+                std::string freeform = extract_json_str_range(line, as, ae, "freeform");
+                split_freeform_address(freeform, poi.house_number, poi.street);
+                poi.city = trim_str(extract_json_str_range(line, as, ae, "locality"));
+                poi.state = trim_str(extract_json_str_range(line, as, ae, "region"));
+                poi.postcode = trim_str(extract_json_str_range(line, as, ae, "postcode"));
+                poi.country = trim_str(extract_json_str_range(line, as, ae, "country"));
+            } else {
+                poi.house_number = trim_str(extract_json_str(line, "housenumber"));
+                if (poi.house_number.empty()) poi.house_number = trim_str(extract_json_str(line, "number"));
+                poi.street = trim_str(extract_json_str(line, "street"));
+                poi.city = trim_str(extract_json_str(line, "city"));
+                poi.state = trim_str(extract_json_str(line, "state"));
+                if (poi.state.empty()) poi.state = trim_str(extract_json_str(line, "region"));
+                poi.postcode = trim_str(extract_json_str(line, "postcode"));
+                poi.country = trim_str(extract_json_str(line, "country"));
+            }
+
+            if (poi.city.empty() || poi.state.empty() || poi.country.empty()) {
+                auto adm = admin_index.lookup(poi.lat_e5, poi.lon_e5);
+                if (poi.city.empty()) poi.city = !adm.city.empty() ? adm.city : cfg.default_city;
+                if (poi.state.empty()) poi.state = !adm.state.empty() ? adm.state : cfg.default_state;
+                if (poi.country.empty()) poi.country = !adm.country.empty() ? adm.country : cfg.default_country;
+            }
+            if (!poi.state.empty()) {
+                poi.state = RoutingSemantics::normalize_state_code(poi.state, poi.country);
+            }
+
+            poi_spiller.write_poi(QuadtreeCode::coarse_tile_id(poi.lat_e5, poi.lon_e5), poi);
+            ++summary.pois;
+            ++added;
+        }
+    };
+
+    for_each_input_file(cfg.places_files, {".geojson", ".geojsonl", ".ndjson"}, ingest_file);
+    return added;
+}
+
 std::size_t ingest_openaddresses_with_spiller(
     const CompileConfig& cfg,
     OsmDatasetSummary& summary,
@@ -1641,28 +2055,6 @@ std::size_t ingest_openaddresses_with_spiller(
         ++added;
     };
 
-    auto extract_json_str = [](const std::string& line, const char* key) -> std::string {
-        std::string pat = std::string("\"") + key + "\"";
-        std::size_t p = line.find(pat);
-        if (p == std::string::npos) return {};
-        p = line.find(':', p + pat.size());
-        if (p == std::string::npos) return {};
-        ++p;
-        while (p < line.size() && (line[p] == ' ' || line[p] == '\t')) ++p;
-        if (p >= line.size() || line[p] != '"') return {};
-        ++p;
-        std::string out;
-        while (p < line.size() && line[p] != '"') {
-            if (line[p] == '\\' && p + 1 < line.size()) {
-                out.push_back(line[p + 1]);
-                p += 2;
-            } else {
-                out.push_back(line[p++]);
-            }
-        }
-        return out;
-    };
-
     auto ingest_file = [&](const std::filesystem::path& p) {
         std::string ext = to_lower_ascii(p.extension().string());
         std::ifstream in(p);
@@ -1670,16 +2062,8 @@ std::size_t ingest_openaddresses_with_spiller(
         std::string line;
         if (ext == ".geojson" || ext == ".geojsonl" || ext == ".ndjson") {
             while (std::getline(in, line)) {
-                std::size_t cp = line.find("\"coordinates\"");
-                if (cp == std::string::npos) continue;
-                std::size_t lb = line.find('[', cp);
-                std::size_t rb = (lb == std::string::npos) ? std::string::npos : line.find(']', lb);
-                if (rb == std::string::npos) continue;
-                std::string coords = line.substr(lb + 1, rb - lb - 1);
-                std::size_t comma = coords.find(',');
-                if (comma == std::string::npos) continue;
-                double lon = std::strtod(coords.substr(0, comma).c_str(), nullptr);
-                double lat = std::strtod(coords.substr(comma + 1).c_str(), nullptr);
+                double lat = 0.0, lon = 0.0;
+                if (!parse_geojson_point_coords(line, lat, lon)) continue;
                 std::string num = extract_json_str(line, "number");
                 if (num.empty()) num = extract_json_str(line, "housenumber");
                 std::string st = extract_json_str(line, "street");
@@ -1727,21 +2111,7 @@ std::size_t ingest_openaddresses_with_spiller(
         }
     };
 
-    for (const auto& raw_path : cfg.address_files) {
-        std::error_code oa_ec;
-        std::filesystem::path p(raw_path);
-        if (std::filesystem::is_directory(p, oa_ec)) {
-            for (const auto& ent : std::filesystem::recursive_directory_iterator(p, oa_ec)) {
-                if (!ent.is_regular_file(oa_ec)) continue;
-                std::string ext = to_lower_ascii(ent.path().extension().string());
-                if (ext == ".csv" || ext == ".geojson" || ext == ".geojsonl" || ext == ".ndjson") {
-                    ingest_file(ent.path());
-                }
-            }
-        } else if (std::filesystem::is_regular_file(p, oa_ec)) {
-            ingest_file(p);
-        }
-    }
+    for_each_input_file(cfg.address_files, {".csv", ".geojson", ".geojsonl", ".ndjson"}, ingest_file);
     return added;
 }
 
@@ -2082,8 +2452,22 @@ struct Pass2Handler : public osmium::handler::Handler {
             relation_way_polylines.put(w.id(), pts);
         }
 
+        auto format_way_street_name = [&]() {
+            std::string_view raw = get_tag_or_empty(tags, "name");
+            if (raw.empty()) return std::string();
+            std::string_view tiger_base = get_tag_or_empty(tags, "tiger:name_base");
+            std::string_view tiger_dir = get_tag_or_empty(tags, "tiger:name_direction_prefix");
+            bool abbrev_lead = !(!tiger_base.empty() && tiger_dir.empty());
+            return RoutingSemantics::abbreviate_street_name(raw, abbrev_lead);
+        };
+        std::string formatted_way_name;
+        auto get_formatted_way_name = [&]() -> const std::string& {
+            if (formatted_way_name.empty()) formatted_way_name = format_way_street_name();
+            return formatted_way_name;
+        };
+
         if (road_style >= 0 || minimap_rail || a_style >= 0) {
-            std::string label = RoutingSemantics::abbreviate_street_name(get_tag_or_empty(tags, "name"));
+            const std::string& label = get_formatted_way_name();
             std::uint32_t tile_id = QuadtreeCode::coarse_tile_id(pts[0].lat_e5, pts[0].lon_e5);
             if (road_style >= 0) {
                 MinimapFeature mf;
@@ -2128,7 +2512,7 @@ struct Pass2Handler : public osmium::handler::Handler {
             write_pod(routable_tmp_out, cls.lane_count);
             write_pod(routable_tmp_out, cls.flags);
 
-            std::string name = RoutingSemantics::abbreviate_street_name(get_tag_or_empty(tags, "name"));
+            const std::string& name = get_formatted_way_name();
             std::string ref = trim_str(get_tag_or_empty(tags, "ref"));
             if (ref.empty() && hw.size() >= 5 && hw.compare(hw.size() - 5, 5, "_link") == 0) {
                 ref = resolve_link_ref(tags);
@@ -2557,6 +2941,8 @@ OsmReader::Result OsmReader::read_pbf(const CompileConfig& cfg, const RegionProf
     }
     {
         std::ifstream poi_in(poi_tmp_path, std::ios::binary);
+        std::unordered_set<std::uint64_t> seen_pois;
+        const bool track_pois = !cfg.places_files.empty();
         PoiRecord poi;
         while (read_pod(poi_in, poi.osm_id)) {
             if (!read_pod(poi_in, poi.lat_e5) || !read_pod(poi_in, poi.lon_e5) ||
@@ -2577,8 +2963,14 @@ OsmReader::Result OsmReader::read_pbf(const CompileConfig& cfg, const RegionProf
             if (!poi.state.empty()) {
                 poi.state = RoutingSemantics::normalize_state_code(poi.state, poi.country);
             }
+            if (track_pois) {
+                mark_poi_seen(seen_pois, poi.lat_e5, poi.lon_e5, poi.name);
+            }
             poi_spiller.write_poi(QuadtreeCode::coarse_tile_id(poi.lat_e5, poi.lon_e5), poi);
             ++result.summary.pois;
+        }
+        if (track_pois) {
+            ingest_places_with_spiller(cfg, result.summary, result.admin_index, seen_pois, poi_spiller);
         }
     }
     std::error_code ec;
@@ -2719,4 +3111,22 @@ std::size_t OsmReader::ingest_openaddresses(
     return added;
 }
 
-} // namespace osm2sync osm2sync
+std::size_t OsmReader::ingest_places(
+    const CompileConfig& cfg,
+    OsmDatasetSummary& summary,
+    const AdminSpatialIndex& admin_index,
+    const std::vector<PoiRecord>& seed_existing_pois) {
+    std::filesystem::create_directories(summary.work_dir);
+    TileSpillWriter poi_spiller(summary.work_dir, "poi", summary.num_buckets);
+    std::unordered_set<std::uint64_t> seen;
+    for (const auto& poi : seed_existing_pois) {
+        mark_poi_seen(seen, poi.lat_e5, poi.lon_e5, poi.name);
+        poi_spiller.write_poi(QuadtreeCode::coarse_tile_id(poi.lat_e5, poi.lon_e5), poi);
+        ++summary.pois;
+    }
+    std::size_t added = ingest_places_with_spiller(cfg, summary, admin_index, seen, poi_spiller);
+    poi_spiller.flush();
+    return added;
+}
+
+} // namespace osm2sync

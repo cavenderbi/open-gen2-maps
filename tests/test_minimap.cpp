@@ -434,4 +434,83 @@ TEST(MinimapCompilerTest, CompilesAllLevelsAndMatchesKsyLayout) {
     fs::remove_all(tmp_root, ec);
 }
 
+TEST(MinimapCompilerTest, SimplifiesOversizedRingBelowU16CoordCountLimit) {
+    const fs::path tmp_root = fs::temp_directory_path() / "osm2sync_minimap_oversized_ring_test";
+    std::error_code ec;
+    fs::remove_all(tmp_root, ec);
+    fs::create_directories(tmp_root / "spill");
+    fs::create_directories(tmp_root / "minimap");
+
+    constexpr int num_buckets = 4;
+    osm2sync::TileSpillWriter spiller((tmp_root / "spill").string(), "minimap", num_buckets);
+
+    // Build a closed lake polygon with 34,500 distinct non-collinear points
+    // (exceeding 32,767 points / 65,534 u16 coord_count) plus a hole ring.
+    // Amplitude of 10 (1e-4 deg) exceeds level 2's initial tol=3.0, so without
+    // adaptive tolerance increase, >32,767 points would survive and overflow u16.
+    osm2sync::MinimapFeature lake;
+    lake.kind = 0; // 'A'
+    lake.layer_type = 93;
+    lake.name = "Oversized Lake";
+    constexpr int kTotalPts = 34500;
+    lake.points.reserve(kTotalPts + 1);
+    for (int i = 0; i < kTotalPts; ++i) {
+        const int half = kTotalPts / 2;
+        std::int32_t lat = 3640000;
+        std::int32_t lon = -7875000;
+        if (i < half) {
+            lon += i * 2;
+            lat += (i % 2 == 0) ? 0 : 10;
+        } else {
+            int j = i - half;
+            lon += (half - 1 - j) * 2;
+            lat += 1000 + ((j % 2 == 0) ? 0 : 10);
+        }
+        lake.points.push_back(osm2sync::FixedPoint{lat, lon});
+    }
+    lake.points.push_back(lake.points.front());
+    lake.inner_rings = {{
+        {3640300, -7874000},
+        {3640600, -7874000},
+        {3640600, -7873000},
+        {3640300, -7873000},
+        {3640300, -7874000},
+    }};
+
+    const std::uint32_t tile = osm2sync::QuadtreeCode::coarse_tile_id(
+        lake.points.front().lat_e5, lake.points.front().lon_e5, 8);
+    spiller.write_minimap(tile, lake);
+    spiller.flush();
+
+    osm2sync::OsmReader::Result osm_data;
+    osm_data.summary.work_dir = (tmp_root / "spill").string();
+    osm_data.summary.num_buckets = num_buckets;
+
+    osm2sync::MinimapCompiler::compile_all_levels(
+        osm_data, (tmp_root / "minimap").string(), /*leaf_target=*/4, /*max_depth=*/12, /*threads=*/2);
+
+    const fs::path l2_path = tmp_root / "minimap" / "D1_L2_0.mmd";
+    ASSERT_TRUE(fs::exists(l2_path));
+    auto sections = parse_mmd_sections(l2_path, 2);
+    bool found_lake = false;
+    for (const auto& s : sections) {
+        std::string primary_name;
+        for (const auto& a : s.attrs) {
+            if (a.type == 0) primary_name = a.text;
+        }
+        if (s.type == 'A' && primary_name == "Oversized Lake") {
+            found_lake = true;
+            ASSERT_EQ(s.rings.size(), 2u);
+            EXPECT_LE(s.rings[0].size(), 32767u);
+            EXPECT_GE(s.rings[0].size(), 4u);
+            EXPECT_EQ(s.rings[0].front().lat_e5, s.rings[0].back().lat_e5);
+            EXPECT_EQ(s.rings[0].front().lon_e5, s.rings[0].back().lon_e5);
+            EXPECT_EQ(s.rings[1].size(), 5u);
+        }
+    }
+    EXPECT_TRUE(found_lake);
+
+    fs::remove_all(tmp_root, ec);
+}
+
 } // namespace

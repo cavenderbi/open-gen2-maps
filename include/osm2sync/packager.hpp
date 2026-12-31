@@ -15,6 +15,7 @@ public:
                                   const std::string& sub_region, const std::string& version);
     static void write_part_no_and_opt_out(const std::string& card_root, const std::string& part_number,
                                           const std::string& part_region_label);
+    static void write_licenses_txt(const std::string& card_root, bool has_addresses, bool has_places);
     static void write_adas_absent(const std::string& lmore_dir);
     static void write_layer_info_txt(const std::string& lmore_dir, const std::string& map_date,
                                      const std::array<std::uint32_t, 6>& tier_counts,

@@ -97,6 +97,8 @@ CompileSummary CardPipeline::compile(const CompileConfig& cfg) {
 
     Packager::write_version_txt(card_root.string(), cfg.region, cfg.sub_region, cfg.version);
     Packager::write_part_no_and_opt_out(card_root.string(), cfg.part_number, cfg.part_region_label);
+    Packager::write_licenses_txt(
+        card_root.string(), !cfg.address_files.empty(), !cfg.places_files.empty());
 
     // 3. Minimap pyramid
     auto t_minimap = std::chrono::steady_clock::now();
@@ -156,6 +158,7 @@ CompileSummary CardPipeline::compile(const CompileConfig& cfg) {
     summary.ac_streets = ac_res.street_count;
     summary.ac_bytes = ac_res.bytes_written;
     summary.poi_count = poi_sum.poi_count;
+    summary.address_points = osm_data.summary.address_points;
     summary.house_points = ac_res.house_points;
     summary.intersections = ac_res.intersections;
     summary.nonbase_shards = lmore_res.nonbase_record_count;

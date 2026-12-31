@@ -78,11 +78,16 @@ class DllChHarness:
 
         with open(bin_path, "rb") as f:
             dll_bytes = f.read()
-        if len(dll_bytes) < DLL_SIZE:
-            dll_bytes = dll_bytes + b"\x00" * (DLL_SIZE - len(dll_bytes))
-
+        self.is_pe = dll_bytes[:2] == b"MZ"
+        self.iat_info: dict[int, tuple[str, int | str]] = {}
+        self.pe_image_base = DLL_BASE
         self.uc.mem_map(DLL_BASE, DLL_SIZE, UC_PROT_ALL)
-        self.uc.mem_write(DLL_BASE, dll_bytes[:DLL_SIZE])
+        if self.is_pe:
+            self._load_pe(dll_bytes)
+        else:
+            if len(dll_bytes) < DLL_SIZE:
+                dll_bytes = dll_bytes + b"\x00" * (DLL_SIZE - len(dll_bytes))
+            self.uc.mem_write(DLL_BASE, dll_bytes[:DLL_SIZE])
 
         self.uc.mem_map(STACK_BASE, STACK_SIZE, UC_PROT_ALL)
         self.uc.mem_map(HEAP_BASE, HEAP_SIZE, UC_PROT_ALL)
@@ -98,6 +103,8 @@ class DllChHarness:
         self.unknown_ext_seen = set()
         self.py_maps: dict[tuple[int, int], int] = {}
         self._register_stubs()
+        if self.is_pe:
+            self._bind_pe_imports()
 
         self.uc.hook_add(UC_HOOK_CODE, self._on_code, None, STUB_LOW_BASE, STUB_LOW_BASE + STUB_LOW_SIZE - 1)
         self.uc.hook_add(UC_HOOK_CODE, self._on_code, None, STUB_MID_BASE, 0x43EE8224 - 1)
@@ -221,25 +228,161 @@ class DllChHarness:
         self.uc.mem_write(0x43EE8224, eh_ctor_code)
 
         # Hook DLL file-I/O wrappers directly to host filesystem
-        self.hook_dll(0x442AA8B0, self._dll_open_file)
-        self.hook_dll(0x442AAA28, self._dll_close_file)
-        self.hook_dll(0x442AAAF0, self._dll_get_file_size)
-        self.hook_dll(0x442AAD44, self._dll_seek_file)
-        self.hook_dll(0x442AAE24, self._dll_read_file)
-        # Stubs for paged-out helpers in dump
-        self.hook_dll(0x4425D2F4, self._dll_map_insert)
-        self.hook_dll(0x4426B824, self._dll_shape_get_point0)
-        self.hook_dll(0x44269290, self._dll_skip_to_9294)
-        self.hook_dll(0x44269298, self._dll_alloc80)
-        self.hook_dll(0x440A3E00, self._dll_copy_range)
-        self.hook_dll(0x440A4590, self._dll_uninit_copy)
-        self.hook_dll(0x440A4CF0, self._dll_vec_clear)
-        self.hook_dll(0x440A5284, self._dll_vec_copy)
-        self.hook_dll(0x442723D4, self._dll_lazy_init_map_head)
+        if self.is_pe:
+            self.hook_dll(DLL_BASE + 0x00019814, lambda _h: self._ret_from_dll(self.malloc(self.uc.reg_read(UC_ARM_REG_R0))))
+            self.hook_dll(DLL_BASE + 0x0001982C, lambda _h: self._ret_from_dll(0))
+            self.hook_dll(DLL_BASE + 0x003FA8B0, self._dll_open_file)
+            self.hook_dll(DLL_BASE + 0x003FAA28, self._dll_close_file)
+            self.hook_dll(DLL_BASE + 0x003FAAF0, self._dll_get_file_size)
+            self.hook_dll(DLL_BASE + 0x003FAD44, self._dll_seek_file)
+            self.hook_dll(DLL_BASE + 0x003FAE24, self._dll_read_file)
+        else:
+            self.hook_dll(0x442AA8B0, self._dll_open_file)
+            self.hook_dll(0x442AAA28, self._dll_close_file)
+            self.hook_dll(0x442AAAF0, self._dll_get_file_size)
+            self.hook_dll(0x442AAD44, self._dll_seek_file)
+            self.hook_dll(0x442AAE24, self._dll_read_file)
+            # Stubs for paged-out helpers in dump
+            self.hook_dll(0x4425D2F4, self._dll_map_insert)
+            self.hook_dll(0x4426B824, self._dll_shape_get_point0)
+            self.hook_dll(0x44269290, self._dll_skip_to_9294)
+            self.hook_dll(0x44269298, self._dll_alloc80)
+            self.hook_dll(0x440A3E00, self._dll_copy_range)
+            self.hook_dll(0x440A4590, self._dll_uninit_copy)
+            self.hook_dll(0x440A4CF0, self._dll_vec_clear)
+            self.hook_dll(0x440A5284, self._dll_vec_copy)
+            self.hook_dll(0x442723D4, self._dll_lazy_init_map_head)
+            self.hook_dll(0x44273940, self._dll_get_cell_enter)
+            self.hook_dll(0x44273B7C, self._dll_get_cell_exit)
         self.cell_cache: dict[int, int] = {}
         self._cell_pending: list[tuple[int, int]] = []
-        self.hook_dll(0x44273940, self._dll_get_cell_enter)
-        self.hook_dll(0x44273B7C, self._dll_get_cell_exit)
+
+    def _load_pe(self, pe_bytes: bytes) -> None:
+        pe_off = struct.unpack_from("<I", pe_bytes, 0x3C)[0]
+        nsec = struct.unpack_from("<H", pe_bytes, pe_off + 6)[0]
+        opt_sz = struct.unpack_from("<H", pe_bytes, pe_off + 20)[0]
+        opt_off = pe_off + 24
+        self.pe_image_base = struct.unpack_from("<I", pe_bytes, opt_off + 28)[0]
+        hdr_sz = struct.unpack_from("<I", pe_bytes, opt_off + 60)[0]
+        img_sz = struct.unpack_from("<I", pe_bytes, opt_off + 56)[0]
+        if img_sz > DLL_SIZE:
+            raise ValueError(f"PE SizeOfImage 0x{img_sz:x} exceeds DLL_SIZE 0x{DLL_SIZE:x}")
+        img = bytearray(img_sz)
+        img[:hdr_sz] = pe_bytes[:hdr_sz]
+        sec_off = opt_off + opt_sz
+        for i in range(nsec):
+            _, vsz, va, rsz, roff = struct.unpack_from("<8sIIII", pe_bytes, sec_off + i * 40)
+            copy_sz = min(rsz, vsz if vsz else rsz)
+            if copy_sz > 0 and roff > 0:
+                img[va : va + copy_sz] = pe_bytes[roff : roff + copy_sz]
+        # Apply base relocations (delta = DLL_BASE - pe_image_base)
+        delta = (DLL_BASE - self.pe_image_base) & 0xFFFFFFFF
+        reloc_rva, reloc_sz = struct.unpack_from("<II", pe_bytes, opt_off + 96 + 5 * 8)
+        if delta != 0 and reloc_rva and reloc_sz:
+            pos = reloc_rva
+            end = reloc_rva + reloc_sz
+            while pos + 8 <= end:
+                blk_rva, blk_sz = struct.unpack_from("<II", img, pos)
+                if blk_sz < 8:
+                    break
+                cnt = (blk_sz - 8) // 2
+                for j in range(cnt):
+                    entry = struct.unpack_from("<H", img, pos + 8 + j * 2)[0]
+                    rtype = entry >> 12
+                    roff_in_page = entry & 0xFFF
+                    if rtype == 3:  # IMAGE_REL_BASED_HIGHLOW
+                        t = blk_rva + roff_in_page
+                        val = struct.unpack_from("<I", img, t)[0]
+                        struct.pack_into("<I", img, t, (val + delta) & 0xFFFFFFFF)
+                pos += blk_sz
+        # Populate IAT slots with unique stub addresses in STUB_LOW_BASE + 0x1000..
+        imp_rva, imp_sz = struct.unpack_from("<II", pe_bytes, opt_off + 96 + 1 * 8)
+        stub_cursor = STUB_LOW_BASE + 0x1000
+        if imp_rva and imp_sz:
+            pos = imp_rva
+            while True:
+                ilt, _, _, name_rva, iat_rva = struct.unpack_from("<5I", img, pos)
+                if name_rva == 0:
+                    break
+                nul = img.find(b"\x00", name_rva)
+                dll_name = bytes(img[name_rva:nul]).decode("ascii", errors="replace")
+                tbl = ilt or iat_rva
+                idx = 0
+                while True:
+                    val = struct.unpack_from("<I", img, tbl + idx * 4)[0]
+                    if val == 0:
+                        break
+                    if val & 0x80000000:
+                        sym: int | str = val & 0xFFFF
+                    else:
+                        s_nul = img.find(b"\x00", val + 2)
+                        sym = bytes(img[val + 2 : s_nul]).decode("ascii", errors="replace")
+                    struct.pack_into("<I", img, iat_rva + idx * 4, stub_cursor)
+                    self.iat_info[stub_cursor] = (dll_name, sym)
+                    stub_cursor += 4
+                    idx += 1
+                pos += 20
+        self.uc.mem_write(DLL_BASE, bytes(img))
+
+    def _bind_pe_imports(self) -> None:
+        # Map known WinCE COREDLL ordinals / names to harness stubs; log unknown ones if hit.
+        for stub_addr, (dll_name, sym) in self.iat_info.items():
+            if dll_name.upper() != "COREDLL.DLL":
+                continue
+            # Common WinCE 6 ARM COREDLL ordinals (populated as needed)
+            ord_map = {
+                1041: self._stub_malloc,   # malloc
+                1018: self._stub_free,     # free
+                1045: self._stub_memset,   # memset
+                1043: self._stub_memcpy,   # memcpy
+                1044: self._stub_memcpy,   # memcpy (WinCE6)
+                1059: self._stub_strlen,   # strlen
+                1068: self._stub_strlen,   # strlen (WinCE6)
+                2008: self._stub_rt_udiv,  # __rt_udiv
+                2010: self._stub_rt_lsr64, # __rt_srsh
+                2652: self._stub_memcpy_s, # memcpy_s
+                2653: self._stub_memcpy_s, # memmove_s
+                170: self._stub_win32_read_file,  # ReadFile
+                1049: lambda: self.uc.reg_write(UC_ARM_REG_R0, 0),  # atexit / onexit
+                1054: lambda: self.uc.reg_write(UC_ARM_REG_R0, self.malloc(max(8, self.uc.reg_read(UC_ARM_REG_R1)))),  # realloc
+                2052: lambda: self.uc.reg_write(
+                    UC_ARM_REG_R0, struct.unpack("<I", struct.pack("<f", float(self.uc.reg_read(UC_ARM_REG_R0))))[0]
+                ),  # __utos
+                2026: self._stub_mulsf3,   # __muls
+                2018: self._stub_fixunssfsi,  # __stou
+                2029: self._stub_ltdf2,    # __ltd
+                2031: self._stub_ledf2,    # __led
+                2037: self._stub_gtdf2,    # __gtd
+                2041: self._stub_eqdf2,    # __eqd
+                2027: self._stub_muldf3,   # __muld
+                2016: self._stub_subdf3,   # __subd
+                2048: self._stub_divdf3,   # __divd
+                2053: self._stub_adddf3,   # __addd
+                2046: self._stub_fixdfsi,  # __dtoi
+                1009: self._stub_exp_df,   # exp
+                991: self._stub_atan_df,   # atan
+                1013: self._stub_floor_df, # floor
+                1058: self._stub_sin_df,   # sin
+                1004: self._stub_cos_df,   # cos
+                989: self._stub_acos_df,   # acos
+                1060: self._stub_sqrt_df,  # sqrt
+                2033: self._stub_floatsidf,  # __itod
+                1047: self._stub_memset,   # memset (WinCE6)
+                1057: self._stub_strcmp,   # strcmp
+                1065: self._stub_strcmp,   # strcmp (WinCE6)
+                1066: self._stub_strcpy,   # strcpy
+                1063: self._stub_strcat,   # strcat
+                1001: self._stub_atoi,     # atoi
+                1052: self._stub_qsort,    # qsort
+                993: self._stub_atoi,      # atoi (WinCE6)
+                1056: self._stub_sprintf,  # sprintf
+                719: self._stub_sprintf,   # sprintf (WinCE6)
+            }
+            if isinstance(sym, int) and sym == 1576:
+                self.ext_handlers[stub_addr] = lambda: self.uc.reg_write(UC_ARM_REG_PC, 0x43EE8224)
+                continue
+            if isinstance(sym, int) and sym in ord_map:
+                self.ext_handlers[stub_addr] = ord_map[sym]
 
     def _dll_second_index_lookup(self, _h) -> None:
         # r0=second_index_obj, r1=rec_id_lo, r2=rec_id_hi, r3=out_36b
@@ -380,6 +523,32 @@ class DllChHarness:
             self.uc.mem_write(dst, bytes(self.uc.mem_read(src, cnt)))
         self.uc.reg_write(UC_ARM_REG_R0, dst)
 
+    def _stub_memcpy_s(self) -> None:
+        dst = self.uc.reg_read(UC_ARM_REG_R0)
+        src = self.uc.reg_read(UC_ARM_REG_R2)
+        cnt = self.uc.reg_read(UC_ARM_REG_R3)
+        if cnt > 0 and src != 0:
+            self.uc.mem_write(dst, bytes(self.uc.mem_read(src, cnt)))
+        self.uc.reg_write(UC_ARM_REG_R0, 0)
+
+    def _stub_win32_read_file(self) -> None:
+        fd = self.uc.reg_read(UC_ARM_REG_R0)
+        buf = self.uc.reg_read(UC_ARM_REG_R1)
+        nbytes = self.uc.reg_read(UC_ARM_REG_R2)
+        bytes_read_ptr = self.uc.reg_read(UC_ARM_REG_R3)
+        f = self.files.get(fd)
+        if f is None:
+            if bytes_read_ptr:
+                self.write_u32(bytes_read_ptr, 0)
+            self.uc.reg_write(UC_ARM_REG_R0, 0)
+            return
+        data = f.read(nbytes)
+        if data:
+            self.uc.mem_write(buf, data)
+        if bytes_read_ptr:
+            self.write_u32(bytes_read_ptr, len(data))
+        self.uc.reg_write(UC_ARM_REG_R0, 1)
+
     def _stub_log(self) -> None:
         r0 = self.uc.reg_read(UC_ARM_REG_R0)
         try:
@@ -430,6 +599,11 @@ class DllChHarness:
         a = u32_to_f64(self.uc.reg_read(UC_ARM_REG_R0), self.uc.reg_read(UC_ARM_REG_R1))
         b = u32_to_f64(self.uc.reg_read(UC_ARM_REG_R2), self.uc.reg_read(UC_ARM_REG_R3))
         self.uc.reg_write(UC_ARM_REG_R0, 1 if a < b else 0)
+
+    def _stub_eqdf2(self) -> None:
+        a = u32_to_f64(self.uc.reg_read(UC_ARM_REG_R0), self.uc.reg_read(UC_ARM_REG_R1))
+        b = u32_to_f64(self.uc.reg_read(UC_ARM_REG_R2), self.uc.reg_read(UC_ARM_REG_R3))
+        self.uc.reg_write(UC_ARM_REG_R0, 1 if a == b else 0)
 
     def _stub_ledf2(self) -> None:
         a = u32_to_f64(self.uc.reg_read(UC_ARM_REG_R0), self.uc.reg_read(UC_ARM_REG_R1))
@@ -529,6 +703,18 @@ class DllChHarness:
     def _stub_log_df(self) -> None:
         x = u32_to_f64(self.uc.reg_read(UC_ARM_REG_R0), self.uc.reg_read(UC_ARM_REG_R1))
         lo, hi = f64_to_u32(math.log(x) if x > 0.0 else 0.0)
+        self.uc.reg_write(UC_ARM_REG_R0, lo)
+        self.uc.reg_write(UC_ARM_REG_R1, hi)
+
+    def _stub_exp_df(self) -> None:
+        x = u32_to_f64(self.uc.reg_read(UC_ARM_REG_R0), self.uc.reg_read(UC_ARM_REG_R1))
+        lo, hi = f64_to_u32(math.exp(max(-700.0, min(700.0, x))))
+        self.uc.reg_write(UC_ARM_REG_R0, lo)
+        self.uc.reg_write(UC_ARM_REG_R1, hi)
+
+    def _stub_atan_df(self) -> None:
+        x = u32_to_f64(self.uc.reg_read(UC_ARM_REG_R0), self.uc.reg_read(UC_ARM_REG_R1))
+        lo, hi = f64_to_u32(math.atan(x))
         self.uc.reg_write(UC_ARM_REG_R0, lo)
         self.uc.reg_write(UC_ARM_REG_R1, hi)
 
@@ -698,6 +884,19 @@ class DllChHarness:
         b = self.read_cstr(self.uc.reg_read(UC_ARM_REG_R1))
         self.uc.reg_write(UC_ARM_REG_R0, 0 if a == b else (-1 & 0xFFFFFFFF if a < b else 1))
 
+    def _stub_strcpy(self) -> None:
+        dst = self.uc.reg_read(UC_ARM_REG_R0)
+        src = self.read_cstr(self.uc.reg_read(UC_ARM_REG_R1)).encode("utf-8") + b"\x00"
+        self.uc.mem_write(dst, src)
+        self.uc.reg_write(UC_ARM_REG_R0, dst)
+
+    def _stub_strcat(self) -> None:
+        dst = self.uc.reg_read(UC_ARM_REG_R0)
+        cur = self.read_cstr(dst).encode("utf-8")
+        add = self.read_cstr(self.uc.reg_read(UC_ARM_REG_R1)).encode("utf-8") + b"\x00"
+        self.uc.mem_write(dst + len(cur), add)
+        self.uc.reg_write(UC_ARM_REG_R0, dst)
+
     def _stub_atoi(self) -> None:
         p = self.uc.reg_read(UC_ARM_REG_R0)
         s = self.read_cstr(p).strip() if p else "0"
@@ -826,7 +1025,8 @@ class DllChHarness:
                 lr = uc.reg_read(UC_ARM_REG_LR)
                 r0 = uc.reg_read(UC_ARM_REG_R0)
                 r1 = uc.reg_read(UC_ARM_REG_R1)
-                print(f"[UNHANDLED_EXT] pc=0x{address:08x} lr=0x{lr:08x} r0=0x{r0:08x} r1=0x{r1:08x}")
+                iat = self.iat_info.get(address)
+                print(f"[UNHANDLED_EXT] pc=0x{address:08x} iat={iat} lr=0x{lr:08x} (rva=0x{lr - DLL_BASE:08x}) r0=0x{r0:08x} r1=0x{r1:08x}")
                 uc.emu_stop()
 
     def _on_unmapped(self, uc: Uc, access: int, address: int, size: int, value: int, user_data) -> bool:
@@ -908,13 +1108,18 @@ def _check_base_node0_edges(card_dir: str, rec_id: int, data_off: int, data_len:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Standalone Unicorn ARM DLL harness for NavMapPluginMyGlobal.bin")
-    default_bin = "/tmp/NavMapPluginMyGlobal_merged.bin" if os.path.exists("/tmp/NavMapPluginMyGlobal_merged.bin") else "/tmp/NavMapPluginMyGlobal.bin"
+    ap = argparse.ArgumentParser(description="Standalone Unicorn ARM DLL harness for NavMapPluginMyGlobal.dll / .bin")
+    repo_dll = os.path.join(os.path.dirname(__file__), "..", "samples", "nav-decomp", "NavMapPluginMyGlobal.dll")
+    default_bin = (
+        "/tmp/NavMapPluginMyGlobal_merged.bin"
+        if os.path.exists("/tmp/NavMapPluginMyGlobal_merged.bin")
+        else (os.path.abspath(repo_dll) if os.path.exists(repo_dll) else "/tmp/NavMapPluginMyGlobal.bin")
+    )
     ap.add_argument("--bin", default=default_bin)
-    ap.add_argument("--card", default="/tmp/nc-card-fixed5")
-    ap.add_argument("--start", type=int, default=7588, help="Start Lmore record ID (default: 7588 Belmont)")
-    ap.add_argument("--end", type=int, default=25024, help="End Lmore record ID (default: 25024 Apex)")
-    ap.add_argument("--max-insns", type=int, default=200_000_000)
+    ap.add_argument("--card", default="/tmp/cerf-nc/nc-card")
+    ap.add_argument("--start", type=int, default=37786, help="Start Lmore record ID (default: 37786 Raleigh_DT)")
+    ap.add_argument("--end", type=int, default=25984, help="End Lmore record ID (default: 25984 Durham_DT)")
+    ap.add_argument("--max-insns", type=int, default=500_000_000)
     ap.add_argument("--trace-ext", action="store_true")
     args = ap.parse_args()
 
@@ -937,25 +1142,39 @@ def main() -> int:
     lmore_path = os.path.join(args.card, "Data", "lmore_data") + "/"
     path_str = h.alloc_cstr(lmore_path)
     print(f"Harness initialized: bin={args.bin}, lmore_obj=0x{lmore_obj:08x}, path={lmore_path!r}")
-    rc = h.call(0x44258288, [lmore_obj, path_str], max_insns=50_000_000)
+    lmore_open_addr = (DLL_BASE + 0x003A8288) if h.is_pe else 0x44258288
+    lmore_global_ptr = (DLL_BASE + 0x00943FF0) if h.is_pe else 0x447F3FF0
+    ch_ctor_addr = (DLL_BASE + 0x003D02A4) if h.is_pe else 0x442802A4
+    ch_expand_addr = (DLL_BASE + 0x003D1CA4) if h.is_pe else 0x44281CA4
+    ch_route_addr = (DLL_BASE + 0x003D41D4) if h.is_pe else 0x442841D4
+
+    if h.is_pe:
+        h.call(DLL_BASE + 0x003A19DC, [], max_insns=5_000_000)
+        h.call(DLL_BASE + 0x003A858C, [], max_insns=5_000_000)
+    rc = h.call(lmore_open_addr, [lmore_obj, path_str], max_insns=50_000_000)
     pc = h.uc.reg_read(UC_ARM_REG_PC)
     print(f"LmoreMap::Ctor+Open returned rc=0x{rc:08x} pc=0x{pc:08x} files={len(h.files)} unknown_ext={len(h.unknown_ext_seen)}")
     if rc == 0 or pc != SENTINEL_RET:
         return 1
-    h.write_u32(0x447F3FF0, lmore_obj)
+    h.write_u32(lmore_global_ptr, lmore_obj)
 
     lmore_holder = h.malloc(4)
     h.write_u32(lmore_holder, lmore_obj)
     router_obj = h.malloc(0x4000)
     h.uc.mem_write(router_obj, b"\x00" * 0x4000)
     ch = router_obj + 8
-    h.write_u32(router_obj + 0, lmore_holder)
-    h.write_u32(ch + 0, lmore_holder)
-    h.write_u32(ch + 224 + 4, 0x3F000000)
-    h.write_u32(ch + 600 + 4, 0x3F000000)
-    h.uc.mem_write(ch + 204 + 57, b"\x01")
-    h.uc.mem_write(ch + 580 + 57, b"\x01")
-    h.call(0x442802A4, [ch], max_insns=50_000_000)
+    if h.is_pe:
+        router_ctor_addr = DLL_BASE + 0x003A969C
+        h.call(router_ctor_addr, [router_obj, lmore_holder], max_insns=50_000_000)
+        h.write_u32(ch + 0x4F0, 100000)
+    else:
+        h.write_u32(router_obj + 0, lmore_holder)
+        h.write_u32(ch + 0, lmore_holder)
+        h.write_u32(ch + 224 + 4, 0x3F000000)
+        h.write_u32(ch + 600 + 4, 0x3F000000)
+        h.uc.mem_write(ch + 204 + 57, b"\x01")
+        h.uc.mem_write(ch + 580 + 57, b"\x01")
+        h.call(ch_ctor_addr, [ch], max_insns=50_000_000)
     h.write_u32(ch + 0x510, 0x400F9000)
     h.write_u32(ch + 0x51C, 0x400F9010)
 
@@ -982,8 +1201,13 @@ def main() -> int:
     def on_expand(uc, a, s, u):
         r0 = uc.reg_read(UC_ARM_REG_R0)
         r1 = uc.reg_read(UC_ARM_REG_R1)
-        lvl = int.from_bytes(bytes(uc.mem_read(r0 + 32, 4)), "little", signed=True)
-        is_bwd = h.read_u32(r1 + 0x5C)
+        if h.is_pe:
+            nd = h.read_u32(r0 + 0x38)
+            lvl = (h.read_u32(nd + 0x14) & 0xFFFF) if nd else -1
+            is_bwd = h.read_u32(r0 + 0x4)
+        else:
+            lvl = int.from_bytes(bytes(uc.mem_read(r0 + 32, 4)), "little", signed=True)
+            is_bwd = h.read_u32(r1 + 0x5C)
         if 0 <= lvl < 6:
             pops[lvl] += 1
             if is_bwd:
@@ -1001,25 +1225,26 @@ def main() -> int:
         if 0 <= lvl < 6:
             prunes[lvl] += 1
 
-    h.uc.hook_add(UC_HOOK_CODE, on_expand, None, 0x44281CA4, 0x44281CA4)
-    h.uc.hook_add(UC_HOOK_CODE, on_climb, None, 0x44283888, 0x44283888)
-    h.uc.hook_add(UC_HOOK_CODE, on_prune, None, 0x44283978, 0x44283978)
+    h.uc.hook_add(UC_HOOK_CODE, on_expand, None, ch_expand_addr, ch_expand_addr)
     h.uc.hook_add(
         UC_HOOK_CODE,
         lambda uc, a, s, u: uc.reg_write(UC_ARM_REG_R1, 0) if uc.reg_read(UC_ARM_REG_R1) >= 1 else None,
         None,
-        0x4425EE3C,
-        0x4425EE3C,
+        DLL_BASE + 0x003AEE3C if h.is_pe else 0x4425EE3C,
+        DLL_BASE + 0x003AEE3C if h.is_pe else 0x4425EE3C,
     )
     h.uc.hook_add(
         UC_HOOK_CODE,
         lambda uc, a, s, u: uc.reg_write(UC_ARM_REG_R1, 0) if uc.reg_read(UC_ARM_REG_R1) >= 1 else None,
         None,
-        0x4425EE50,
-        0x4425EE50,
+        DLL_BASE + 0x003AEE50 if h.is_pe else 0x4425EE50,
+        DLL_BASE + 0x003AEE50 if h.is_pe else 0x4425EE50,
     )
+    if not h.is_pe:
+        h.uc.hook_add(UC_HOOK_CODE, on_climb, None, 0x44283888, 0x44283888)
+        h.uc.hook_add(UC_HOOK_CODE, on_prune, None, 0x44283978, 0x44283978)
 
-    r_rc = h.call(0x442841D4, [ch, c1, 1, c2, 1, 0], max_insns=args.max_insns)
+    r_rc = h.call(ch_route_addr, [ch, c1, 1, c2, 1, 0], max_insns=args.max_insns)
     r_pc = h.uc.reg_read(UC_ARM_REG_PC)
     best = struct.unpack("<d", bytes(h.uc.mem_read(ch + 0x48, 8)))[0]
     print(

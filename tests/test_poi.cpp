@@ -164,8 +164,22 @@ TEST(PoiCompilerTest, CompilesPoisAndVerifiesAllHeadersAndRecords) {
                 p.house_number = std::to_string(100 + i);
                 p.street = "Main St";
             }
-            p.state = "NC";
-            p.country = "US";
+            if (i % 5 == 0) {
+                p.state = "North Carolina";
+                p.country = "United States";
+            } else if (i % 5 == 1) {
+                p.state = "US-NC";
+                p.country = "us";
+            } else if (i % 5 == 2) {
+                p.state = "N.C.";
+                p.country = "USA";
+            } else if (i % 5 == 3) {
+                p.state = "nc";
+                p.country = "u.s.a.";
+            } else {
+                p.state = "NC";
+                p.country = "US";
+            }
             // Leave p.city empty for half of the POIs to test lookup_city()
             if (i % 2 == 1) {
                 p.city = "Raleigh";
@@ -253,6 +267,12 @@ TEST(PoiCompilerTest, CompilesPoisAndVerifiesAllHeadersAndRecords) {
         const std::uint32_t rem_dir = rd_u32(instate.data());
         EXPECT_GT(rem_dir, 0u);
         EXPECT_EQ(rd_u32(instate.data() + 4), 1u); // 1 country (USA)
+        // Country row: 4-byte code ("USA\0") + 4-byte lang_count (1)
+        EXPECT_EQ(std::string(reinterpret_cast<const char*>(instate.data() + 8), 3), "USA");
+        EXPECT_EQ(rd_u32(instate.data() + 12), 1u);
+        // Lang row: 4-byte code + 4-byte state_count (1, all variants normalized to "NC")
+        EXPECT_EQ(rd_u32(instate.data() + 20), 1u);
+        EXPECT_STREQ(reinterpret_cast<const char*>(instate.data() + 24), "NC");
     }
     {
         const auto nearby_raw = read_all(tmdb_dir / profile.nearby_speller_filename());
@@ -290,6 +310,66 @@ TEST(PoiCompilerTest, CompilesPoisAndVerifiesAllHeadersAndRecords) {
     EXPECT_EQ(pi[76], 2u);
     EXPECT_EQ(rd_u16(pi.data() + 249), 1u);
     EXPECT_STREQ(reinterpret_cast<const char*>(pi.data() + 251), "ENG");
+
+    fs::remove_all(tmp);
+}
+
+TEST(PoiCompilerTest, NormalizesMistaggedCountryNcAndGarbledStateInInstateSpeller) {
+    const fs::path tmp = fs::temp_directory_path() / "osm2sync_test_poi_admin_norm";
+    fs::remove_all(tmp);
+    const fs::path work_dir = tmp / "work";
+    const fs::path tmdb_dir = tmp / "Data" / "tmdb";
+    fs::create_directories(work_dir);
+
+    osm2sync::OsmReader::Result osm_data;
+    osm_data.summary.work_dir = work_dir.string();
+    osm_data.summary.num_buckets = 1;
+    osm_data.summary.min_lat_e5 = 3570000;
+    osm_data.summary.min_lon_e5 = -7870000;
+    osm_data.summary.max_lat_e5 = 3585000;
+    osm_data.summary.max_lon_e5 = -7855000;
+
+    {
+        osm2sync::TileSpillWriter writer(work_dir.string(), "poi", 1);
+        auto add_poi = [&](std::int64_t id, const char* name, const char* country, const char* state) {
+            osm2sync::PoiRecord p;
+            p.osm_id = id;
+            p.lat_e5 = 3577000 + static_cast<std::int32_t>(id);
+            p.lon_e5 = -7863000;
+            p.name = name;
+            p.category_key = "amenity";
+            p.category_val = "cafe";
+            p.city = "Raleigh";
+            p.country = country;
+            p.state = state;
+            writer.write_poi(0, p);
+        };
+        add_poi(1, "Normal Poi", "USA", "NC");
+        add_poi(2, "Mistagged Country Raw", "NC", "NC");
+        add_poi(3, "Mistagged Country Ncl", "NCL", "NC");
+        add_poi(4, "Mistagged Country Ncl Empty State", "NCL", "");
+        add_poi(5, "Garbled State 2NC", "USA", "2NC");
+        add_poi(6, "Garbled State Typo", "USA", "North Carolnia");
+        writer.flush();
+    }
+
+    osm2sync::RegionProfile profile = osm2sync::RegionProfile::from_strings("NA", "NA_UC");
+    osm2sync::CompileConfig cfg;
+    cfg.default_country = "USA";
+    cfg.default_state = "NC";
+    cfg.default_city = "Raleigh";
+
+    const auto summary = osm2sync::PoiCompiler::compile(osm_data, tmdb_dir.string(), profile, cfg);
+    EXPECT_EQ(summary.poi_count, 6u);
+
+    const auto instate_raw = read_all(tmdb_dir / profile.instate_speller_filename());
+    const auto instate = decompress_speller_stream(instate_raw);
+    ASSERT_GE(instate.size(), 28u);
+    EXPECT_EQ(rd_u32(instate.data() + 4), 1u); // Only 1 country (USA), no NCL
+    EXPECT_EQ(std::string(reinterpret_cast<const char*>(instate.data() + 8), 3), "USA");
+    EXPECT_EQ(rd_u32(instate.data() + 12), 1u); // 1 lang (ENG)
+    EXPECT_EQ(rd_u32(instate.data() + 20), 1u); // Only 1 state (NC), no 2NC
+    EXPECT_STREQ(reinterpret_cast<const char*>(instate.data() + 24), "NC");
 
     fs::remove_all(tmp);
 }

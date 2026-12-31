@@ -171,19 +171,6 @@ std::string trim_ascii(std::string_view s) {
     return std::string(s.substr(b, e - b));
 }
 
-std::string to_upper_ascii(std::string_view s) {
-    std::string out;
-    out.reserve(s.size());
-    for (unsigned char c : s) {
-        if (c >= 'a' && c <= 'z') {
-            out.push_back(static_cast<char>(c - 32));
-        } else {
-            out.push_back(static_cast<char>(c));
-        }
-    }
-    return out;
-}
-
 std::string normalize_optional(std::string_view s) {
     std::string out;
     out.reserve(s.size());
@@ -263,9 +250,28 @@ std::uint32_t to_upper_cp(std::uint32_t cp) {
     return cp;
 }
 
+bool is_valid_subdiv_abbrev(std::string_view s) {
+    if (s.size() < 2 || s.size() > 3) return false;
+    for (unsigned char c : s) {
+        if (!std::isalpha(c)) return false;
+    }
+    return true;
+}
+
 std::string normalize_country_part(std::string_view raw, std::string_view fallback) {
     const std::string norm = RoutingSemantics::normalize_country_code(std::string(raw));
     return norm.empty() ? std::string(fallback) : norm;
+}
+
+std::string normalize_state_part(std::string_view raw, std::string_view country, std::string_view fallback) {
+    const std::string trimmed = trim_ascii(raw);
+    if (trimmed.empty()) return std::string(fallback);
+    const std::string norm = RoutingSemantics::normalize_state_code(trimmed, std::string(country));
+    if (norm.empty()) return std::string(fallback);
+    if ((country == "USA" || country == "CAN" || country == "AUS") && !is_valid_subdiv_abbrev(norm)) {
+        return std::string(fallback);
+    }
+    return norm;
 }
 
 std::string normalize_scope(
@@ -273,25 +279,38 @@ std::string normalize_scope(
     std::string_view fallback_state,
     std::string_view raw_country,
     std::string_view raw_state) {
-    std::string norm_country = normalize_country_part(fallback_country, "USA");
-    std::string norm_state = trim_ascii(fallback_state);
-    norm_state = norm_state.empty() ? "NA" : to_upper_ascii(norm_state);
+    const std::string base_country = normalize_country_part(fallback_country, "USA");
+    const std::string base_state = normalize_state_part(fallback_state, base_country, "NA");
+
+    std::string out_country = base_country;
+    std::string out_state = base_state;
 
     if (!trim_ascii(raw_country).empty()) {
-        norm_country = normalize_country_part(raw_country, norm_country);
+        out_country = normalize_country_part(raw_country, base_country);
+        out_state = normalize_state_part(fallback_state, out_country, "NA");
     }
     const std::string trimmed_state = trim_ascii(raw_state);
-    if (trimmed_state.empty()) {
-        return norm_country + ":" + norm_state;
+    if (!trimmed_state.empty()) {
+        const std::size_t colon = trimmed_state.find(':');
+        if (colon != std::string::npos) {
+            out_country = normalize_country_part(trimmed_state.substr(0, colon), out_country);
+            const std::string fb_part = normalize_state_part(fallback_state, out_country, "NA");
+            out_state = normalize_state_part(trimmed_state.substr(colon + 1), out_country, fb_part);
+        } else {
+            out_state = normalize_state_part(trimmed_state, out_country, out_state);
+        }
     }
-    const std::size_t colon = trimmed_state.find(':');
-    if (colon != std::string::npos) {
-        const std::string c_part = normalize_country_part(trimmed_state.substr(0, colon), norm_country);
-        std::string s_part = to_upper_ascii(trim_ascii(trimmed_state.substr(colon + 1)));
-        if (s_part.empty()) s_part = norm_state;
-        return c_part + ":" + s_part;
+
+    // Disambiguate ISO-2 "NC" (New Caledonia -> NCL) when compiling a USA/NC region
+    // where mappers mistagged addr:country=NC.
+    if (base_country == "USA" && out_country == "NCL" && (out_state == "NC" || base_state == "NC")) {
+        out_country = base_country;
+        out_state = normalize_state_part(
+            trimmed_state.empty() ? std::string_view(base_state) : std::string_view(out_state),
+            out_country, base_state);
     }
-    return norm_country + ":" + to_upper_ascii(trimmed_state);
+
+    return out_country + ":" + out_state;
 }
 
 void require_u32(std::uint64_t val, const char* label) {
@@ -3240,7 +3259,11 @@ PoiCompiler::Summary PoiCompiler::compile(
     // 1. In-state speller
     if (poi_count == 0) {
         std::map<std::string, std::map<std::string, std::map<std::string, std::map<int, std::vector<SpellerPosting>>>>> empty_grouped;
-        empty_grouped[normalize_country_part(fallback_country, "USA")][profile.literal_lang][fallback_state] = {};
+        const std::string empty_scope = normalize_scope(fallback_country, fallback_state, "", "");
+        const std::size_t colon = empty_scope.find(':');
+        const std::string c_part = (colon != std::string::npos) ? empty_scope.substr(0, colon) : empty_scope;
+        const std::string s_part = (colon != std::string::npos) ? empty_scope.substr(colon + 1) : "NA";
+        empty_grouped[c_part][profile.literal_lang][s_part] = {};
         build_instate_speller_to_file(instate_entry, empty_grouped, tmdb_dir / instate_entry);
     } else {
         std::map<std::string, std::map<std::string, std::map<std::string, std::map<int, std::vector<SpellerPosting>>>>> grouped;

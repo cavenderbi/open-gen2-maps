@@ -245,7 +245,7 @@ RoutingSemantics::RoadClassification RoutingSemantics::classify_way(
     else if (hw == "residential" || hw == "living_street") road_type = 6;
     else if (hw == "service" || hw == "road") road_type = 7;
 
-    std::uint8_t sub_type = is_roundabout ? 0 : (is_link ? 3 : 1);
+    std::uint8_t sub_type = is_roundabout ? 4 : (is_link ? 3 : 1);
     if (is_roundabout && road_type == 8) {
         road_type = 7;
     }
@@ -401,7 +401,7 @@ std::string RoutingSemantics::normalize_state_code(const std::string& raw, const
     return trimmed;
 }
 
-std::string RoutingSemantics::abbreviate_street_name(std::string_view raw) {
+std::string RoutingSemantics::abbreviate_street_name(std::string_view raw, bool abbreviate_leading_dir) {
     static const std::unordered_map<std::string_view, std::string_view> kDirs = {
         {"NORTH", "N"}, {"SOUTH", "S"}, {"EAST", "E"}, {"WEST", "W"},
         {"NORTHEAST", "NE"}, {"NORTHWEST", "NW"}, {"SOUTHEAST", "SE"}, {"SOUTHWEST", "SW"},
@@ -458,9 +458,10 @@ std::string RoutingSemantics::abbreviate_street_name(std::string_view raw) {
         }
     }
 
-    // Leading directional (only when >= 3 tokens, so "North Street" -> "North St",
+    // Leading directional (only when >= 3 tokens and not part of the proper base name,
+    // so "North Street" -> "North St", "South Point Road" (no dir prefix) -> "South Point Rd",
     // while "South Main Street" -> "S Main St")
-    if (tokens.size() >= 3) {
+    if (abbreviate_leading_dir && tokens.size() >= 3) {
         std::string first_up = upper_alpha(tokens[0]);
         if (auto it = kDirs.find(first_up); it != kDirs.end()) {
             tokens[0] = std::string(it->second);

@@ -1757,7 +1757,7 @@ void pack_regional_group12_name_pages(
         while (idx < names.size() && name_recs.size() < kGroup12MaxRecsPerPage) {
             const std::string& nm = names[idx];
             if (idx == 0 && nm.empty()) {
-                name_recs.emplace_back();
+                name_recs.push_back(std::vector<std::uint8_t>{0});
                 ++idx;
                 continue;
             }
@@ -1980,17 +1980,19 @@ std::vector<std::vector<PageWithBound>> build_regional_section_groups(
         std::size_t s_idx = 0;
         while (s_idx < streets.size()) {
             std::uint32_t cluster_base = streets[s_idx].cluster_id;
-            std::uint32_t name_list_base = static_cast<std::uint32_t>(s_idx + 1);
+            std::uint32_t first_nid = !streets[s_idx].name_ids.empty() ? streets[s_idx].name_ids[0] : 0u;
+            std::uint32_t name_list_base = (first_nid >= 1u) ? 1u : 0u;
             std::vector<std::vector<std::uint8_t>> batch;
             std::size_t cur_bytes = 12 + 2;
             while (s_idx < streets.size()) {
                 const auto& st = streets[s_idx];
+                std::uint32_t target_nid = !st.name_ids.empty() ? st.name_ids[0] : 0u;
                 if (st.cluster_id < cluster_base || (st.cluster_id - cluster_base) > 0xFFFFu ||
-                    (st.street_id + 1) < name_list_base) {
+                    target_nid < name_list_base || (target_nid - name_list_base) > 0x3FFFFFu) {
                     break;
                 }
                 std::uint32_t c_delta = st.cluster_id - cluster_base;
-                std::uint32_t nl_delta = (st.street_id + 1) - name_list_base;
+                std::uint32_t nl_delta = target_nid - name_list_base;
                 bool has_int = street_intersections.find(st.street_id) != street_intersections.end();
                 auto hit = street_house_list_id.find(st.street_id);
                 bool has_house = hit != street_house_list_id.end();
@@ -2068,7 +2070,7 @@ std::vector<std::vector<PageWithBound>> build_regional_section_groups(
     // Group 5: name_id -> [distinctCityCount, sorted delta street_ids]
     {
         std::vector<std::vector<std::uint8_t>> g5_slots(distinct_names_by_id.size());
-        for (std::uint32_t nid = 1; nid < distinct_names_by_id.size(); ++nid) {
+        for (std::uint32_t nid = 0; nid < distinct_names_by_id.size(); ++nid) {
             auto st_it = name_id_to_streets.find(nid);
             std::vector<std::uint32_t> st_ids;
             if (st_it != name_id_to_streets.end()) {
@@ -2497,7 +2499,7 @@ AcCompiler::Result AcCompiler::compile(
         upper_state_lookup.emplace(to_upper_ascii(st.country) + std::string(1, '\0') + to_upper_ascii(st.state), st.id);
     }
 
-    if (cfg.ac_emit_house_points) {
+    if (cfg.ac_emit_house_points || osm_data.summary.address_points > 0) {
         StreamPool addr_pool{spill_dir, "addr_", {}, {}};
         for (int b = 0; b < osm_data.summary.num_buckets; ++b) {
         std::vector<AddressPoint> addrs;
@@ -2508,8 +2510,9 @@ AcCompiler::Result AcCompiler::compile(
         for (const auto& ap : addrs) {
             std::string street = trim_str(ap.street);
             if (street.empty()) continue;
+            if (!cfg.ac_emit_house_points && trim_str(ap.postcode).empty()) continue;
             int hnum = parse_house_number(ap.house_number);
-            if (hnum < 0) continue;
+            if (cfg.ac_emit_house_points && hnum < 0) continue;
 
             std::string raw_country = !ap.country.empty() ? ap.country : def_country;
             std::string norm_country = RoutingSemantics::normalize_country_code(raw_country);
@@ -2640,7 +2643,8 @@ AcCompiler::Result AcCompiler::compile(
     GlobalDictionary dict = GlobalDictionary::create_for_region(profile.region_code);
 
     // Build Section 0 metadata
-    std::vector<std::vector<std::uint8_t>> global_display_strings(1); // 0 empty
+    std::vector<std::vector<std::uint8_t>> global_display_strings;
+    global_display_strings.push_back(display_string_rec(0, "")); // 0 empty sentinel
     std::vector<std::vector<std::uint32_t>> global_name_lists(1);   // 0 empty
     std::vector<FlatState> flat_states;
     std::vector<std::vector<FlatCityMeta>> city_metas_by_state;
@@ -3055,7 +3059,10 @@ AcCompiler::Result AcCompiler::compile(
                     }
                 }
                 if (target) {
-                    target->houses.push_back({sap.house_num, sap.lon_e5, sap.lat_e5});
+                    if (cfg.ac_emit_house_points) {
+                        target->houses.push_back({sap.house_num, sap.lon_e5, sap.lat_e5});
+                        ++total_house_points;
+                    }
                     if (!sap.postcode.empty()) {
                         std::size_t p = 0;
                         while (p < sap.postcode.size()) {
@@ -3069,7 +3076,6 @@ AcCompiler::Result AcCompiler::compile(
                             p = q + 1;
                         }
                     }
-                    ++total_house_points;
                 }
             }
         }

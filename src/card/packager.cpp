@@ -228,6 +228,44 @@ void Packager::write_part_no_and_opt_out(
     write_bytes_to_file(root / "DONTINDX.MSA", nullptr, 0);
 }
 
+void Packager::write_licenses_txt(
+    const std::string& card_root,
+    bool has_addresses,
+    bool has_places) {
+    std::ostringstream oss;
+    oss << "Third-Party Data and Software Licenses\n"
+        << "========================================\n\n"
+        << "1. OpenStreetMap Data (ODbL 1.0)\n"
+        << "--------------------------------\n"
+        << "Map data (c) OpenStreetMap contributors.\n"
+        << "Available under the Open Database License (ODbL) 1.0:\n"
+        << "  https://www.openstreetmap.org/copyright\n"
+        << "  https://opendatacommons.org/licenses/odbl/\n\n";
+
+    if (has_addresses) {
+        oss << "2. OpenAddresses Data\n"
+            << "---------------------\n"
+            << "Supplementary address point data from OpenAddresses:\n"
+            << "  https://openaddresses.io/\n"
+            << "Subject to upstream municipal/public-domain and CC0 terms as documented by OpenAddresses.\n\n";
+    }
+
+    if (has_places) {
+        oss << (has_addresses ? "3" : "2") << ". Overture Maps Places Data (CDLA-Permissive-2.0)\n"
+            << "---------------------------------------------------\n"
+            << "Supplementary POI data (c) Overture Maps Foundation:\n"
+            << "  https://overturemaps.org/\n"
+            << "Licensed under the Community Data License Agreement - Permissive, Version 2.0:\n"
+            << "  https://cdla.dev/permissive-2-0/\n\n";
+    }
+
+    oss << "Compiler Software (MIT License)\n"
+        << "-------------------------------\n"
+        << "Compiled with open-gen2-maps (MIT License).\n";
+
+    write_text_to_file(fs::path(card_root) / "LICENSES.txt", oss.str());
+}
+
 void Packager::write_adas_absent(const std::string& lmore_dir) {
     std::array<std::uint8_t, 11> zeros{};
     write_bytes_to_file(fs::path(lmore_dir) / "adas.binary", zeros.data(), zeros.size());
@@ -431,9 +469,25 @@ void Packager::copy_assets_to_data_dir(const std::string& assets_dir, const std:
         if (fs::is_directory(src, ec)) {
             fs::path dst = dst_data / sub;
             fs::create_directories(dst, ec);
-            fs::copy(src, dst,
-                     fs::copy_options::recursive | fs::copy_options::overwrite_existing,
-                     ec);
+            for (const auto& entry : fs::recursive_directory_iterator(src, ec)) {
+                if (ec) break;
+                fs::path rel = fs::relative(entry.path(), src, ec);
+                if (ec) continue;
+                if (entry.is_directory(ec)) {
+                    fs::create_directories(dst / rel, ec);
+                    continue;
+                }
+                if (!entry.is_regular_file(ec)) continue;
+                // Skip dev prompt markdown files (e.g., ARTWORK-PROMPTS.md) and stale Images/md5manifest.txt.
+                if (entry.path().extension() == ".md") continue;
+                if (std::string(sub) == "Images" && rel == "md5manifest.txt") continue;
+                fs::path out_file = dst / rel;
+                fs::create_directories(out_file.parent_path(), ec);
+                fs::copy_file(entry.path(), out_file, fs::copy_options::overwrite_existing, ec);
+            }
+            if (std::string(sub) == "Images") {
+                write_md5_manifest(dst.string());
+            }
         }
     }
 }

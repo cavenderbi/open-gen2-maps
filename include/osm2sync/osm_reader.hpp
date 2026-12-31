@@ -75,6 +75,10 @@ public:
                                             OsmDatasetSummary& summary,
                                             const AdminSpatialIndex& admin_index,
                                             const std::vector<AddressPoint>& seed_existing_addrs);
+    static std::size_t ingest_places(const CompileConfig& cfg,
+                                     OsmDatasetSummary& summary,
+                                     const AdminSpatialIndex& admin_index,
+                                     const std::vector<PoiRecord>& seed_existing_pois);
     static bool build_bounds(const std::string& pbf_path, const std::string& out_bounds_path,
                              const std::string& work_dir = "/tmp/osm2sync-bounds-work");
 };

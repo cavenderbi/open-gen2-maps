@@ -26,12 +26,14 @@ void print_usage(const char* prog) {
               << "  --clip <geojson>           Optional GeoJSON polygon clip file\n"
               << "  --bounds <file>            Pre-closed admin boundaries (.bounds or .osm.pbf)\n"
               << "  --addresses <path>         Supplementary OpenAddresses CSV/GeoJSON file or directory (repeatable)\n"
+              << "  --places <geojson>         Supplementary Overture/GeoJSON Places file or directory (repeatable)\n"
               << "  --build-bounds <pbf> <out> Extract closed boundaries from .osm.pbf to .bounds\n"
               << "  --version <ver>            Card version string (default: OSM1)\n"
               << "  --map-date <YYYYMMDD>      Map date string (default: 20261209)\n"
               << "  --part-number <pn>         Part number string\n"
               << "  --part-region <label>      Part region label\n"
               << "  --no-shortcuts             Disable CH shortcut generation\n"
+              << "  --ac-house-points          Emit Group 13 house points in ac.bin (K8-style)\n"
               << "  -h, --help                 Show this help message\n";
 }
 
@@ -81,6 +83,8 @@ int main(int argc, char** argv) {
             cfg.bounds_file = need_val(arg);
         } else if (arg == "--addresses") {
             cfg.address_files.push_back(need_val(arg));
+        } else if (arg == "--places") {
+            cfg.places_files.push_back(need_val(arg));
         } else if (arg == "--build-bounds") {
             std::string in_pbf = need_val(arg);
             std::string out_bounds = need_val(arg);
@@ -99,6 +103,8 @@ int main(int argc, char** argv) {
             cfg.part_region_label = need_val(arg);
         } else if (arg == "--no-shortcuts") {
             cfg.enable_shortcuts = false;
+        } else if (arg == "--ac-house-points") {
+            cfg.ac_emit_house_points = true;
         } else {
             std::cerr << "Unknown option: " << arg << "\n";
             print_usage(argv[0]);
@@ -122,6 +128,7 @@ int main(int argc, char** argv) {
                   << "  POIs:            " << sum.poi_count << "\n"
                   << "  AC streets:      " << sum.ac_streets
                   << " (" << sum.ac_bytes << " bytes)\n"
+                  << "  Address points:  " << sum.address_points << "\n"
                   << "  House points:    " << sum.house_points << "\n"
                   << "  Intersections:   " << sum.intersections << "\n";
         return 0;

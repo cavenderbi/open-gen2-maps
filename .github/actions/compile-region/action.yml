@@ -67,7 +67,31 @@ runs:
         restore-keys: |
           oa-${{ inputs.name }}-
 
-    - name: Download OSM extract and OpenAddresses in parallel
+    - name: Resolve Overture Places cache path
+      id: places_cache
+      shell: bash
+      run: |
+        if [[ -d /osm-cache && -w /osm-cache ]]; then
+          PLACES_DIR="/osm-cache/places/${{ inputs.name }}"
+          PLACES_USE_HOST_CACHE=true
+        else
+          PLACES_DIR="work/places-${{ inputs.name }}"
+          PLACES_USE_HOST_CACHE=false
+        fi
+        mkdir -p "$PLACES_DIR"
+        echo "places_dir=${PLACES_DIR}" >> "$GITHUB_OUTPUT"
+        echo "use_host_cache=${PLACES_USE_HOST_CACHE}" >> "$GITHUB_OUTPUT"
+
+    - name: Restore Overture Places cache (GitHub-hosted runner)
+      if: steps.places_cache.outputs.use_host_cache != 'true'
+      uses: actions/cache@v4
+      with:
+        path: ${{ steps.places_cache.outputs.places_dir }}
+        key: ov-places-${{ inputs.name }}-${{ inputs.map_month }}
+        restore-keys: |
+          ov-places-${{ inputs.name }}-
+
+    - name: Download OSM extract, OpenAddresses, and Overture Places in parallel
       id: osm
       shell: bash
       run: |
@@ -88,6 +112,18 @@ runs:
           --out "$ADDR_DIR" \
           --workers 8 > work/openaddresses.log 2>&1 &
         OA_PID=$!
+
+        PLACES_DIR="${{ steps.places_cache.outputs.places_dir }}"
+        (
+          if ! python3 -c "import duckdb" >/dev/null 2>&1; then
+            python3 -m pip install --quiet --break-system-packages duckdb || python3 -m pip install --quiet duckdb
+          fi
+          python3 scripts/fetch_overture_places.py \
+            --region "${{ inputs.name }}" \
+            --out "$PLACES_DIR" \
+            --workers 4
+        ) > work/overture_places.log 2>&1 &
+        OV_PID=$!
 
         fetch_osm() {
           REMOTE_MD5=""
@@ -171,7 +207,9 @@ runs:
         fetch_osm
         OSM_RC=$?
         wait "$OA_PID" || true
+        wait "$OV_PID" || true
         cat work/openaddresses.log || true
+        cat work/overture_places.log || true
         exit "$OSM_RC"
 
     - name: Compile SD card image
@@ -184,6 +222,7 @@ runs:
         cli-dist/bin/osm2sync \
           --input "${{ steps.osm.outputs.osm_file }}" \
           --addresses "${{ steps.addr_cache.outputs.addr_dir }}" \
+          --places "${{ steps.places_cache.outputs.places_dir }}" \
           --output "work/card" \
           --assets assets \
           --region "${{ inputs.region }}" \
@@ -197,6 +236,9 @@ runs:
         fi
         if [[ "${{ steps.addr_cache.outputs.use_host_cache }}" != "true" ]]; then
           rm -rf "${{ steps.addr_cache.outputs.addr_dir }}"
+        fi
+        if [[ "${{ steps.places_cache.outputs.use_host_cache }}" != "true" ]]; then
+          rm -rf "${{ steps.places_cache.outputs.places_dir }}"
         fi
         rm -rf /tmp/osm2sync-tmp
 

@@ -37,6 +37,8 @@ constexpr std::int32_t kWorldNorth = 8505112;
 constexpr std::int32_t kWorldEast = 18000000;
 constexpr std::uint64_t kMaxU32Offset = 0xfffffffeULL;
 constexpr std::uint64_t kFat32MaxBytes = 0xffffffffULL;
+// coord_count is a u16 (2 * point_count), so a single ring can hold at most 32767 points.
+constexpr std::size_t kMaxRingPoints = 32767;
 
 inline void append_u16_le(std::vector<std::uint8_t>& out, std::uint16_t v) {
     out.push_back(static_cast<std::uint8_t>(v & 0xffu));
@@ -329,6 +331,19 @@ std::vector<FixedPoint> simplify_coords_preserving_bounds(
     return out;
 }
 
+std::vector<FixedPoint> simplify_coords_within_limit(
+    const std::vector<FixedPoint>& coords,
+    double tol,
+    bool closed) {
+    double cur_tol = tol;
+    std::vector<FixedPoint> out = simplify_coords_preserving_bounds(coords, cur_tol, closed);
+    for (int attempt = 0; attempt < 32 && out.size() > kMaxRingPoints; ++attempt) {
+        cur_tol = std::max(cur_tol * 2.0, 1.0);
+        out = simplify_coords_preserving_bounds(coords, cur_tol, closed);
+    }
+    return out;
+}
+
 struct SimplifiedGeometry {
     std::vector<FixedPoint> points;
     std::vector<std::vector<FixedPoint>> inner_rings;
@@ -349,7 +364,7 @@ SimplifiedGeometry simplify_feature_for_level(const MinimapFeature& f, char kind
         res.points.push_back(f.points.front());
     } else if (kind_char == 'R' || kind_char == 'L') {
         if (f.points.size() < 2) return res;
-        res.points = simplify_coords_preserving_bounds(f.points, tol, false);
+        res.points = simplify_coords_within_limit(f.points, tol, false);
         if (res.points.size() < 2) {
             res.points = dedupe_ring_or_line(f.points, false);
             if (res.points.size() < 2) {
@@ -358,7 +373,7 @@ SimplifiedGeometry simplify_feature_for_level(const MinimapFeature& f, char kind
         }
     } else { // 'A'
         if (f.points.size() < 3) return res;
-        res.points = simplify_coords_preserving_bounds(f.points, tol, true);
+        res.points = simplify_coords_within_limit(f.points, tol, true);
         if (res.points.size() < 4) {
             res.points = dedupe_ring_or_line(f.points, true);
             if (res.points.size() < 4) {
@@ -367,7 +382,7 @@ SimplifiedGeometry simplify_feature_for_level(const MinimapFeature& f, char kind
         }
         for (const auto& hole : f.inner_rings) {
             if (hole.size() < 3) continue;
-            auto simp_hole = simplify_coords_preserving_bounds(hole, tol, true);
+            auto simp_hole = simplify_coords_within_limit(hole, tol, true);
             if (simp_hole.size() >= 4) {
                 res.inner_rings.push_back(std::move(simp_hole));
             }
@@ -405,6 +420,11 @@ void encode_coord_ring(
     std::int32_t origin_lat,
     std::int32_t origin_lon,
     std::vector<std::uint8_t>& out) {
+    if (coords.size() > kMaxRingPoints) {
+        throw std::runtime_error(
+            "Minimap ring point count exceeds u16 coord_count limit: " +
+            std::to_string(coords.size()));
+    }
     std::vector<std::uint8_t> nibbles;
     nibbles.reserve(coords.size() * 6);
     std::int32_t prev_lat = origin_lat;

@@ -357,6 +357,8 @@ TEST(AcTest, AbbreviateStreetNames) {
     EXPECT_EQ(osm2sync::RoutingSemantics::abbreviate_street_name("North Street"), "North St");
     EXPECT_EQ(osm2sync::RoutingSemantics::abbreviate_street_name("Main Street West"), "Main St W");
     EXPECT_EQ(osm2sync::RoutingSemantics::abbreviate_street_name("North"), "North");
+    EXPECT_EQ(osm2sync::RoutingSemantics::abbreviate_street_name("South Point Road", false), "South Point Rd");
+    EXPECT_EQ(osm2sync::RoutingSemantics::abbreviate_street_name("South Point Road", true), "S Point Rd");
     EXPECT_EQ(osm2sync::RoutingSemantics::canonical_street_key("South Point Road"), "S POINT RD");
     EXPECT_EQ(osm2sync::RoutingSemantics::canonical_street_key("Pinnacle Center Drive"), "PINNACLE CENTER DR");
 }
@@ -394,6 +396,7 @@ TEST(AcTest, DefaultA12StyleOmitsGroup13) {
         ap.city = "Apex";
         ap.state = "NC";
         ap.country = "USA";
+        ap.postcode = "27502";
         ap.lat_e5 = 3571961;
         ap.lon_e5 = -7882260;
         addr_spiller.write_address(0, ap);
@@ -422,11 +425,169 @@ TEST(AcTest, DefaultA12StyleOmitsGroup13) {
 
     auto bin = read_all(ac_out);
     EXPECT_EQ(rd_u16_le(bin.data() + 6), 1u); // names_per_record == 1 (A12 style)
+    std::uint32_t sec0_off = rd_u32_le(bin.data() + 28);
     std::uint32_t sec1_off = rd_u32_le(bin.data() + 28 + 8);
     std::uint32_t g2_desc = rd_u32_le(bin.data() + sec1_off + 12 + 2 * 4);
+    std::uint32_t g7_desc = rd_u32_le(bin.data() + sec1_off + 12 + 7 * 4);
     std::uint32_t g13_desc = rd_u32_le(bin.data() + sec1_off + 12 + 13 * 4);
     EXPECT_GT((g2_desc >> 15) & 0x1FFFFu, 0u);  // Group 2 map_ref_runs present
+    EXPECT_GT((g7_desc >> 15) & 0x1FFFFu, 0u);  // Group 7 postal codes propagated from addresses
     EXPECT_EQ((g13_desc >> 15) & 0x1FFFFu, 0u); // Group 13 omitted (no 65,535 cap)
+
+    // Verify slot 0 in sec0 grp[8] and sec1 grp[12] is non-empty (>= 1 byte)
+    auto check_slot0_nonempty = [&](std::uint32_t sec_off, std::size_t grp_cnt, std::size_t grp_idx) {
+        std::uint32_t desc = rd_u32_le(bin.data() + sec_off + 12 + grp_idx * 4);
+        std::uint32_t first_page = desc & 0x7FFFu;
+        std::uint32_t p_enc = rd_u32_le(bin.data() + sec_off + 12 + grp_cnt * 4 + first_page * 8);
+        std::uint32_t p_next = rd_u32_le(bin.data() + sec_off + 12 + grp_cnt * 4 + (first_page + 1) * 8);
+        std::uint32_t p_off = sec_off + (p_enc & 0x7FFFFFFFu);
+        std::uint32_t p_len = (p_next & 0x7FFFFFFFu) - (p_enc & 0x7FFFFFFFu);
+        std::vector<std::uint8_t> page;
+        if ((p_enc & 0x80000000u) != 0u) {
+            page.resize(65536);
+            auto* dec = libdeflate_alloc_decompressor();
+            std::size_t actual = 0;
+            ASSERT_EQ(libdeflate_zlib_decompress(dec, bin.data() + p_off, p_len,
+                                                 page.data(), page.size(), &actual),
+                      LIBDEFLATE_SUCCESS);
+            libdeflate_free_decompressor(dec);
+            page.resize(actual);
+        } else {
+            page.assign(bin.data() + p_off, bin.data() + p_off + p_len);
+        }
+        // Page header: 2-byte count + (count+1) u16 offsets
+        std::uint16_t rec_cnt = static_cast<std::uint16_t>(page[0] | (page[1] << 8));
+        ASSERT_GT(rec_cnt, 0u);
+        std::uint16_t off0 = static_cast<std::uint16_t>(page[2] | (page[3] << 8));
+        std::uint16_t off1 = static_cast<std::uint16_t>(page[4] | (page[5] << 8));
+        EXPECT_GT(off1, off0);
+    };
+    check_slot0_nonempty(sec0_off, 13, 8);
+    check_slot0_nonempty(sec1_off, 24, 12);
+
+    // Verify sec1 grp[5] (RegionalNameStreetsPage) has no 0-byte slots
+    {
+        std::uint32_t g5_desc = rd_u32_le(bin.data() + sec1_off + 12 + 5 * 4);
+        std::uint32_t first_page = g5_desc & 0x7FFFu;
+        std::uint32_t page_cnt = (g5_desc >> 15) & 0x1FFFFu;
+        ASSERT_GT(page_cnt, 0u);
+        for (std::uint32_t pi = 0; pi < page_cnt; ++pi) {
+            std::uint32_t pg = first_page + pi;
+            std::uint32_t p_enc = rd_u32_le(bin.data() + sec1_off + 12 + 24 * 4 + pg * 8);
+            std::uint32_t p_next = rd_u32_le(bin.data() + sec1_off + 12 + 24 * 4 + (pg + 1) * 8);
+            std::uint32_t p_off = sec1_off + (p_enc & 0x7FFFFFFFu);
+            std::uint32_t p_len = (p_next & 0x7FFFFFFFu) - (p_enc & 0x7FFFFFFFu);
+            std::vector<std::uint8_t> page;
+            if ((p_enc & 0x80000000u) != 0u) {
+                page.resize(65536);
+                auto* dec = libdeflate_alloc_decompressor();
+                std::size_t actual = 0;
+                ASSERT_EQ(libdeflate_zlib_decompress(dec, bin.data() + p_off, p_len,
+                                                     page.data(), page.size(), &actual),
+                          LIBDEFLATE_SUCCESS);
+                libdeflate_free_decompressor(dec);
+                page.resize(actual);
+            } else {
+                page.assign(bin.data() + p_off, bin.data() + p_off + p_len);
+            }
+            ASSERT_GE(page.size(), 4u);
+            std::uint16_t first_slot_off = static_cast<std::uint16_t>(page[0] | (page[1] << 8));
+            ASSERT_GE(first_slot_off, 4u);
+            std::uint16_t rec_cnt = static_cast<std::uint16_t>(first_slot_off / 2u - 1u);
+            ASSERT_GT(rec_cnt, 0u);
+            for (std::uint16_t si = 0; si < rec_cnt; ++si) {
+                std::uint16_t start_off = static_cast<std::uint16_t>(page[2 * si] | (page[2 * si + 1] << 8));
+                std::uint16_t end_off = static_cast<std::uint16_t>(page[2 * (si + 1)] | (page[2 * (si + 1) + 1] << 8));
+                EXPECT_GT(end_off, start_off) << "sec1 grp[5] page " << pi << " slot " << si << " is 0 bytes";
+            }
+        }
+    }
+
+    fs::remove_all(tmp);
+}
+
+TEST(AcCompilerTest, Group0EncodesNameListIdNotStreetOrdinal) {
+    namespace fs = std::filesystem;
+    fs::path tmp = fs::temp_directory_path() / "test_ac_group0_nid";
+    fs::remove_all(tmp);
+    fs::create_directories(tmp / "work");
+    fs::create_directories(tmp / "out");
+
+    auto make_road = [](std::int64_t nid0, std::int64_t nid1, const std::string& city,
+                        const std::string& street, std::int32_t lat, std::int32_t lon) {
+        osm2sync::RoadSegment s;
+        s.start_node_id = nid0;
+        s.end_node_id = nid1;
+        s.country = "US";
+        s.state = "NC";
+        s.city = city;
+        s.name = street;
+        s.points = {{lat, lon}, {lat + 100, lon + 100}};
+        return s;
+    };
+
+    osm2sync::TileSpillWriter rw((tmp / "work").string(), "roads", 1);
+    rw.write_road(0, make_road(1, 2, "Alpha", "Main St", 3500000, -7800000));
+    rw.write_road(0, make_road(3, 4, "Beta", "Main St", 3510000, -7810000));
+    rw.write_road(0, make_road(5, 6, "Beta", "Unique Ave", 3510100, -7810100));
+    rw.flush();
+
+    osm2sync::OsmReader::Result osm_data;
+    osm_data.summary.work_dir = (tmp / "work").string();
+    osm_data.summary.num_buckets = 1;
+    osm_data.summary.road_segments = 3;
+
+    osm2sync::LmoreCompiler::Result lmore_res;
+    lmore_res.record_count = 1;
+
+    osm2sync::CompileConfig cfg;
+    cfg.work_dir = (tmp / "work").string();
+    cfg.default_country = "USA";
+    cfg.default_state = "NC";
+    osm2sync::RegionProfile prof = osm2sync::RegionProfile::from_strings("NA", "NA_UC");
+
+    fs::path ac_out = tmp / "out" / "ac.bin";
+    osm2sync::AcCompiler::compile(osm_data, lmore_res, ac_out.string(), prof, cfg);
+
+    auto bin = read_all(ac_out);
+    ASSERT_GT(bin.size(), 64u);
+    std::uint32_t sec1_off = rd_u32_le(bin.data() + 28 + 8);
+    std::uint32_t g0_desc = rd_u32_le(bin.data() + sec1_off + 12);
+    std::uint32_t g0_pg = g0_desc & 0x7FFFu;
+    std::uint32_t p_enc = rd_u32_le(bin.data() + sec1_off + 12 + 24 * 4 + g0_pg * 8);
+    std::uint32_t p_next = rd_u32_le(bin.data() + sec1_off + 12 + 24 * 4 + (g0_pg + 1) * 8);
+    std::uint32_t p_off = sec1_off + (p_enc & 0x7FFFFFFFu);
+    std::uint32_t p_len = (p_next & 0x7FFFFFFFu) - (p_enc & 0x7FFFFFFFu);
+    std::vector<std::uint8_t> page;
+    if ((p_enc & 0x80000000u) != 0u) {
+        page.resize(65536);
+        auto* dec = libdeflate_alloc_decompressor();
+        std::size_t actual = 0;
+        ASSERT_EQ(libdeflate_zlib_decompress(dec, bin.data() + p_off, p_len,
+                                             page.data(), page.size(), &actual),
+                  LIBDEFLATE_SUCCESS);
+        libdeflate_free_decompressor(dec);
+        page.resize(actual);
+    } else {
+        page.assign(bin.data() + p_off, bin.data() + p_off + p_len);
+    }
+    std::uint32_t nl_base = rd_u32_le(page.data() + 4);
+    std::uint16_t first_slot = static_cast<std::uint16_t>(page[12] | (page[13] << 8));
+    std::uint16_t rec_cnt = static_cast<std::uint16_t>(first_slot / 2u - 1u);
+    ASSERT_EQ(rec_cnt, 3u);
+    std::vector<std::uint32_t> nids;
+    for (std::uint16_t i = 0; i < rec_cnt; ++i) {
+        std::uint16_t off = static_cast<std::uint16_t>(page[12 + 2 * i] | (page[12 + 2 * i + 1] << 8));
+        std::size_t pos = 12 + off;
+        std::uint8_t flags = page[pos++];
+        pos += (flags & 0x04u) ? 2u : 1u;
+        std::uint32_t nl_delta = page[pos];
+        nids.push_back(nl_base + nl_delta);
+    }
+    // Alpha/Main St -> nid 1, Beta/Main St -> nid 1 (reused!), Beta/Unique Ave -> nid 2 (not 3!)
+    EXPECT_EQ(nids[0], 1u);
+    EXPECT_EQ(nids[1], 1u);
+    EXPECT_EQ(nids[2], 2u);
 
     fs::remove_all(tmp);
 }
