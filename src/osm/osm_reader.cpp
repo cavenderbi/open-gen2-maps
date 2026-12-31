@@ -13,7 +13,9 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
+#include <cerrno>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -211,7 +213,7 @@ private:
 };
 
 // ============================================================================
-// File-backed mmap NodeCoordStore (~16B/node on disk, bounded RAM, O(log block) lookup)
+// File-backed NodeCoordStore (~16B/node on disk, bounded 64 MB pread LRU cache)
 // ============================================================================
 
 struct NodeEntry {
@@ -244,6 +246,9 @@ public:
         if (count_ > 0 && id < prev_id_) {
             needs_sort_ = true;
         }
+        if (!needs_sort_ && (count_ % kBlockSize == 0)) {
+            sample_ids_.push_back(id);
+        }
         prev_id_ = id;
         buf_.push_back(NodeEntry{id, lat_e5, lon_e5});
         ++count_;
@@ -258,47 +263,59 @@ public:
         if (count_ == 0) {
             return;
         }
-        int prot = needs_sort_ ? (PROT_READ | PROT_WRITE) : PROT_READ;
-        int flags = MAP_SHARED;
-        int open_flags = needs_sort_ ? O_RDWR : O_RDONLY;
-        fd_ = ::open(path_.c_str(), open_flags);
-        if (fd_ < 0) {
-            throw std::runtime_error("Failed to open node store for mmap: " + path_);
-        }
-        mapped_bytes_ = count_ * sizeof(NodeEntry);
-        void* p = ::mmap(nullptr, mapped_bytes_, prot, flags, fd_, 0);
-        if (p == MAP_FAILED) {
-            ::close(fd_);
-            fd_ = -1;
-            throw std::runtime_error("mmap failed for node store");
-        }
-        entries_ = static_cast<NodeEntry*>(p);
         if (needs_sort_) {
-            std::sort(entries_, entries_ + count_,
+            int sort_fd = ::open(path_.c_str(), O_RDWR);
+            if (sort_fd < 0) {
+                throw std::runtime_error("Failed to open node store for sort: " + path_);
+            }
+            const std::size_t mapped_bytes = count_ * sizeof(NodeEntry);
+            void* p = ::mmap(nullptr, mapped_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, sort_fd, 0);
+            if (p == MAP_FAILED) {
+                ::close(sort_fd);
+                throw std::runtime_error("mmap failed for node store sort");
+            }
+            NodeEntry* entries = static_cast<NodeEntry*>(p);
+            std::sort(entries, entries + count_,
                       [](const NodeEntry& a, const NodeEntry& b) { return a.id < b.id; });
+            sample_ids_.clear();
+            sample_ids_.reserve((count_ + kBlockSize - 1) / kBlockSize);
+            for (std::size_t i = 0; i < count_; i += kBlockSize) {
+                sample_ids_.push_back(entries[i].id);
+            }
+            ::munmap(entries, mapped_bytes);
+            ::close(sort_fd);
         }
-        ::madvise(entries_, mapped_bytes_, MADV_RANDOM);
 
-        // Build sparse block index (every kBlockSize entries) for fast lookup
-        sample_ids_.reserve((count_ + kBlockSize - 1) / kBlockSize);
-        for (std::size_t i = 0; i < count_; i += kBlockSize) {
-            sample_ids_.push_back(entries_[i].id);
+        fd_ = ::open(path_.c_str(), O_RDONLY);
+        if (fd_ < 0) {
+            throw std::runtime_error("Failed to open node store for pread: " + path_);
         }
+
+        const std::size_t total_blocks = (count_ + kBlockSize - 1) / kBlockSize;
+        std::size_t num_sets = 1;
+        while (num_sets < kMaxCacheSets && (num_sets * kCacheWays) < total_blocks) {
+            num_sets <<= 1;
+        }
+        set_mask_ = num_sets - 1;
+        cache_sets_.assign(num_sets, CacheSet{});
+        cache_blocks_.resize(num_sets * kCacheWays);
     }
 
     bool get(std::int64_t id, FixedPoint& out) const {
-        if (count_ == 0 || !entries_) return false;
+        if (count_ == 0 || fd_ < 0) return false;
         auto it = std::upper_bound(sample_ids_.begin(), sample_ids_.end(), id);
         std::size_t block = (it == sample_ids_.begin()) ? 0 : static_cast<std::size_t>(it - sample_ids_.begin() - 1);
         std::size_t lo = block * kBlockSize;
         std::size_t hi = std::min(count_, lo + kBlockSize);
-#if defined(__GNUC__) || defined(__clang__)
-        __builtin_prefetch(entries_ + lo + ((hi - lo) >> 1), 0, 1);
-#endif
+        std::size_t n_entries = hi - lo;
+
+        const CacheBlock* blk = load_block(block, lo, n_entries);
+        const NodeEntry* begin = blk->entries.data();
+        const NodeEntry* end = begin + n_entries;
         const NodeEntry* res = std::lower_bound(
-            entries_ + lo, entries_ + hi, id,
+            begin, end, id,
             [](const NodeEntry& e, std::int64_t key) { return e.id < key; });
-        if (res != entries_ + hi && res->id == id) {
+        if (res != end && res->id == id) {
             out.lat_e5 = res->lat_e5;
             out.lon_e5 = res->lon_e5;
             return true;
@@ -306,9 +323,33 @@ public:
         return false;
     }
 
+    void close_mmap() {
+        if (fd_ >= 0) {
+            ::close(fd_);
+            fd_ = -1;
+        }
+        std::vector<CacheSet>().swap(cache_sets_);
+        std::vector<CacheBlock>().swap(cache_blocks_);
+        std::vector<std::int64_t>().swap(sample_ids_);
+        set_mask_ = 0;
+    }
+
 private:
     static constexpr std::size_t kWriteBufEntries = 65536; // 1 MB
-    static constexpr std::size_t kBlockSize = 64; // 1 KB per block (16 cache lines, 6 binary-search steps)
+    static constexpr std::size_t kBlockSize = 256;       // 4 KB per block
+    static constexpr std::size_t kCacheWays = 4;
+    static constexpr std::size_t kMaxCacheSets = 4096;   // 4096 * 4 * 4 KB = 64 MB max
+    static constexpr std::size_t kInvalidBlock = std::numeric_limits<std::size_t>::max();
+
+    struct CacheBlock {
+        std::array<NodeEntry, kBlockSize> entries;
+    };
+    static_assert(sizeof(CacheBlock) == 4096, "CacheBlock must be 4 KB");
+
+    struct CacheSet {
+        std::array<std::size_t, kCacheWays> tags{kInvalidBlock, kInvalidBlock, kInvalidBlock, kInvalidBlock};
+        std::array<std::uint8_t, kCacheWays> lru_order{0, 1, 2, 3};
+    };
 
     void flush_buf() {
         if (!buf_.empty()) {
@@ -318,20 +359,50 @@ private:
         }
     }
 
-    public:
-    void close_mmap() {
-        if (entries_) {
-            ::munmap(entries_, mapped_bytes_);
-            entries_ = nullptr;
-            mapped_bytes_ = 0;
+    static void touch_way(CacheSet& set, std::size_t pos) {
+        if (pos == 0) return;
+        const std::uint8_t way = set.lru_order[pos];
+        for (std::size_t i = pos; i > 0; --i) {
+            set.lru_order[i] = set.lru_order[i - 1];
         }
-        if (fd_ >= 0) {
-            ::close(fd_);
-            fd_ = -1;
+        set.lru_order[0] = way;
+    }
+
+    static void pread_all(int fd, void* dst, std::size_t bytes, off_t offset) {
+        auto* out = static_cast<std::uint8_t*>(dst);
+        std::size_t done = 0;
+        while (done < bytes) {
+            ssize_t n = ::pread(fd, out + done, bytes - done, offset + static_cast<off_t>(done));
+            if (n > 0) {
+                done += static_cast<std::size_t>(n);
+            } else if (n == 0) {
+                throw std::runtime_error("Unexpected EOF in node store pread");
+            } else if (errno != EINTR) {
+                throw std::runtime_error("pread failed in node store");
+            }
         }
     }
 
-    private:
+    const CacheBlock* load_block(std::size_t block_idx, std::size_t lo, std::size_t n_entries) const {
+        const std::size_t set_idx = block_idx & set_mask_;
+        CacheSet& set = cache_sets_[set_idx];
+        for (std::size_t pos = 0; pos < kCacheWays; ++pos) {
+            const std::uint8_t way = set.lru_order[pos];
+            if (set.tags[way] == block_idx) {
+                touch_way(set, pos);
+                return &cache_blocks_[set_idx * kCacheWays + way];
+            }
+        }
+
+        const std::uint8_t evict_way = set.lru_order[kCacheWays - 1];
+        touch_way(set, kCacheWays - 1);
+        set.tags[evict_way] = block_idx;
+        CacheBlock& blk = cache_blocks_[set_idx * kCacheWays + evict_way];
+        pread_all(fd_, blk.entries.data(), n_entries * sizeof(NodeEntry),
+                  static_cast<off_t>(lo * sizeof(NodeEntry)));
+        return &blk;
+    }
+
     std::string path_;
     std::ofstream out_;
     std::vector<NodeEntry> buf_;
@@ -340,9 +411,10 @@ private:
     bool needs_sort_ = false;
 
     int fd_ = -1;
-    NodeEntry* entries_ = nullptr;
-    std::size_t mapped_bytes_ = 0;
     std::vector<std::int64_t> sample_ids_;
+    std::size_t set_mask_ = 0;
+    mutable std::vector<CacheSet> cache_sets_;
+    mutable std::vector<CacheBlock> cache_blocks_;
 };
 
 // ============================================================================
