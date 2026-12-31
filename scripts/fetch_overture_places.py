@@ -13,13 +13,20 @@ STAC_ROOT_URL = "https://stac.overturemaps.org/catalog.json"
 
 # (xmin, ymin, xmax, ymax) matching Geofabrik continental regions
 REGION_BBOXES = {
-    "north-america": (-179.9, 14.0, -50.0, 83.6),
+    "us": (-179.9, 17.5, -65.0, 71.5),
+    "canada": (-141.0, 41.5, -52.0, 83.6),
+    "mexico": (-118.5, 14.0, -86.5, 32.8),
     "central-america": (-93.0, 7.0, -59.0, 24.0),
     "south-america": (-82.0, -56.5, -34.0, 13.5),
-    "western-europe": (-11.0, 35.5, 19.0, 61.5),
+    "dach": (5.5, 45.7, 17.3, 55.2),
+    "france-benelux": (-5.5, 41.3, 9.7, 53.7),
+    "britain-and-ireland": (-11.0, 49.8, 2.0, 61.0),
+    "italy-iberia": (-9.6, 35.5, 18.8, 47.2),
     "eastern-europe": (11.5, 34.5, 45.0, 56.5),
     "nordic-europe": (-25.0, 54.0, 32.5, 72.0),
-    "asia": (25.0, -11.0, 180.0, 82.0),
+    "east-asia": (73.0, 18.0, 154.0, 54.0),
+    "southeast-asia": (92.0, -11.0, 141.5, 29.0),
+    "south-west-asia": (34.0, 5.5, 98.0, 38.0),
     "africa": (-26.0, -35.5, 58.0, 38.0),
     "australia-oceania": (110.0, -53.0, 180.0, 20.0),
 }

@@ -12,13 +12,15 @@ import sys
 import urllib.request
 
 REGION_COUNTRIES = {
-    "north-america": {"us", "ca", "mx", "bm", "gl", "pm"},
+    "us": {"us"},
+    "canada": {"ca", "pm", "gl"},
+    "mexico": {"mx"},
     "central-america": {"bz", "cr", "sv", "gt", "hn", "ni", "pa", "cu", "do", "ht", "jm", "pr", "tt", "bs", "bb", "ky"},
     "south-america": {"ar", "bo", "br", "cl", "co", "ec", "fk", "gf", "gy", "py", "pe", "sr", "uy", "ve"},
-    "western-europe": {
-        "ad", "at", "be", "ch", "de", "es", "fr", "gb", "gg", "gi", "ie", "im", "it", "je", "li",
-        "lu", "mc", "nl", "pt", "sm", "va",
-    },
+    "dach": {"de", "at", "ch", "li"},
+    "france-benelux": {"fr", "nl", "be", "lu", "mc"},
+    "britain-and-ireland": {"gb", "ie", "im", "gg", "je"},
+    "italy-iberia": {"it", "es", "pt", "ad", "gi", "sm", "va"},
     "eastern-europe": {
         "al", "ba", "bg", "by", "cy", "cz", "gr", "hr", "hu", "md", "me", "mk", "pl", "ro", "rs",
         "si", "sk", "ua", "xk",
@@ -26,11 +28,11 @@ REGION_COUNTRIES = {
     "nordic-europe": {
         "ax", "dk", "ee", "fi", "fo", "is", "lt", "lv", "no", "se",
     },
-    "asia": {
-        "ae", "af", "am", "az", "bd", "bh", "bn", "bt", "cn", "ge", "hk", "id", "il", "in", "iq",
-        "ir", "jo", "jp", "kg", "kh", "kp", "kr", "kw", "kz", "la", "lb", "lk", "mm", "mn", "mo",
-        "mv", "my", "np", "om", "ph", "pk", "ps", "qa", "sa", "sg", "sy", "th", "tj", "tl", "tm",
-        "tr", "tw", "uz", "vn", "ye",
+    "east-asia": {"cn", "hk", "jp", "kp", "kr", "mn", "mo", "tw"},
+    "southeast-asia": {"bn", "id", "kh", "la", "mm", "my", "ph", "sg", "th", "tl", "vn"},
+    "south-west-asia": {
+        "ae", "af", "bd", "bh", "bt", "il", "in", "iq", "ir", "jo", "kw", "lb", "lk", "mv", "np",
+        "om", "pk", "ps", "qa", "sa", "sy", "ye",
     },
     "africa": {
         "ao", "bf", "bi", "bj", "bw", "cd", "cf", "cg", "ci", "cm", "cv", "dj", "dz", "eg", "eh",

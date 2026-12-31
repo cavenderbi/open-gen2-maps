@@ -80,15 +80,22 @@ jobs:
             "Pre-compiled Ford SYNC 2 / MyFord Touch navigation SD card archives built from OpenStreetMap data (\`${{ steps.dates.outputs.map_date }}\`) using CLI \`${{ steps.cli.outputs.cli_tag }}\`." \
             "" \
             "### Regions Included" \
-            "- **North America**: \`north-america\`" \
-            "- **Western Europe**: \`western-europe\`" \
+            "- **United States**: \`us\`" \
+            "- **Canada**: \`canada\`" \
+            "- **Mexico**: \`mexico\`" \
+            "- **Central America**: \`central-america\`" \
+            "- **South America**: \`south-america\`" \
+            "- **DACH (DE / AT / CH)**: \`dach\`" \
+            "- **France & Benelux**: \`france-benelux\`" \
+            "- **Britain & Ireland**: \`britain-and-ireland\`" \
+            "- **Italy & Iberia**: \`italy-iberia\`" \
             "- **Eastern Europe**: \`eastern-europe\`" \
             "- **Nordic Europe**: \`nordic-europe\`" \
-            "- **Asia**: \`asia\`" \
-            "- **South America**: \`south-america\`" \
+            "- **East Asia**: \`east-asia\`" \
+            "- **Southeast Asia**: \`southeast-asia\`" \
+            "- **South & West Asia**: \`south-west-asia\`" \
             "- **Africa**: \`africa\`" \
             "- **Australia & Oceania**: \`australia-oceania\`" \
-            "- **Central America**: \`central-america\`" \
             "" \
             "*(If an archive exceeds GitHub's 2 GiB per-file limit, it is split into \`.zip.001\`, \`.zip.002\`, ... — extract \`.zip.001\` with 7-Zip.)*" \
             "" \
@@ -120,21 +127,39 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: north-america
-            url: https://download.geofabrik.de/north-america-latest.osm.pbf
+          - name: us
+            url: https://download.geofabrik.de/north-america/us-latest.osm.pbf
             region: NA
             subregion: NA_UC
-          - name: western-europe
+          - name: canada
+            url: https://download.geofabrik.de/north-america/canada-latest.osm.pbf
+            region: NA
+            subregion: NA_UC
+          - name: mexico
+            url: https://download.geofabrik.de/north-america/mexico-latest.osm.pbf
+            region: NA
+            subregion: NA_UC
+          - name: dach
+            url: https://download.geofabrik.de/europe/dach-latest.osm.pbf
+            region: EU
+            subregion: EU
+          - name: france-benelux
             url: >-
-              https://download.geofabrik.de/europe/dach-latest.osm.pbf
               https://download.geofabrik.de/europe/france-latest.osm.pbf
-              https://download.geofabrik.de/europe/britain-and-ireland-latest.osm.pbf
-              https://download.geofabrik.de/europe/italy-latest.osm.pbf
-              https://download.geofabrik.de/europe/spain-latest.osm.pbf
               https://download.geofabrik.de/europe/netherlands-latest.osm.pbf
               https://download.geofabrik.de/europe/belgium-latest.osm.pbf
-              https://download.geofabrik.de/europe/portugal-latest.osm.pbf
               https://download.geofabrik.de/europe/luxembourg-latest.osm.pbf
+            region: EU
+            subregion: EU
+          - name: britain-and-ireland
+            url: https://download.geofabrik.de/europe/britain-and-ireland-latest.osm.pbf
+            region: EU
+            subregion: EU
+          - name: italy-iberia
+            url: >-
+              https://download.geofabrik.de/europe/italy-latest.osm.pbf
+              https://download.geofabrik.de/europe/spain-latest.osm.pbf
+              https://download.geofabrik.de/europe/portugal-latest.osm.pbf
             region: EU
             subregion: EU
           - name: eastern-europe
@@ -170,8 +195,30 @@ jobs:
               https://download.geofabrik.de/europe/lithuania-latest.osm.pbf
             region: EU
             subregion: EU
-          - name: asia
-            url: https://download.geofabrik.de/asia-latest.osm.pbf
+          - name: east-asia
+            url: >-
+              https://download.geofabrik.de/asia/japan-latest.osm.pbf
+              https://download.geofabrik.de/asia/south-korea-latest.osm.pbf
+              https://download.geofabrik.de/asia/taiwan-latest.osm.pbf
+              https://download.geofabrik.de/asia/china-latest.osm.pbf
+            region: NA
+            subregion: NA_UC
+          - name: southeast-asia
+            url: https://download.geofabrik.de/asia/sea-latest.osm.pbf
+            region: NA
+            subregion: NA_UC
+          - name: south-west-asia
+            url: >-
+              https://download.geofabrik.de/asia/india-latest.osm.pbf
+              https://download.geofabrik.de/asia/pakistan-latest.osm.pbf
+              https://download.geofabrik.de/asia/bangladesh-latest.osm.pbf
+              https://download.geofabrik.de/asia/sri-lanka-latest.osm.pbf
+              https://download.geofabrik.de/asia/nepal-latest.osm.pbf
+              https://download.geofabrik.de/asia/gcc-states-latest.osm.pbf
+              https://download.geofabrik.de/asia/israel-and-palestine-latest.osm.pbf
+              https://download.geofabrik.de/asia/jordan-latest.osm.pbf
+              https://download.geofabrik.de/asia/iran-latest.osm.pbf
+              https://download.geofabrik.de/asia/iraq-latest.osm.pbf
             region: NA
             subregion: NA_UC
           - name: africa
