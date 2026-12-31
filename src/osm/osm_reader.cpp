@@ -292,6 +292,9 @@ public:
         std::size_t block = (it == sample_ids_.begin()) ? 0 : static_cast<std::size_t>(it - sample_ids_.begin() - 1);
         std::size_t lo = block * kBlockSize;
         std::size_t hi = std::min(count_, lo + kBlockSize);
+#if defined(__GNUC__) || defined(__clang__)
+        __builtin_prefetch(entries_ + lo + ((hi - lo) >> 1), 0, 1);
+#endif
         const NodeEntry* res = std::lower_bound(
             entries_ + lo, entries_ + hi, id,
             [](const NodeEntry& e, std::int64_t key) { return e.id < key; });
@@ -305,7 +308,7 @@ public:
 
 private:
     static constexpr std::size_t kWriteBufEntries = 65536; // 1 MB
-    static constexpr std::size_t kBlockSize = 4096;
+    static constexpr std::size_t kBlockSize = 64; // 1 KB per block (16 cache lines, 6 binary-search steps)
 
     void flush_buf() {
         if (!buf_.empty()) {
