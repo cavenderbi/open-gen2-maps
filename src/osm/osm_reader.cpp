@@ -417,6 +417,138 @@ private:
     mutable std::vector<CacheBlock> cache_blocks_;
 };
 
+class RelWayPolylineStore {
+public:
+    explicit RelWayPolylineStore(std::string path) : path_(std::move(path)) {
+        out_.open(path_, std::ios::binary | std::ios::trunc);
+        if (!out_) {
+            throw std::runtime_error("Cannot open relation way store file: " + path_);
+        }
+        write_buf_.reserve(kWriteBufBytes);
+    }
+
+    ~RelWayPolylineStore() {
+        close();
+    }
+
+    RelWayPolylineStore(const RelWayPolylineStore&) = delete;
+    RelWayPolylineStore& operator=(const RelWayPolylineStore&) = delete;
+
+    void put(std::int64_t way_id, const std::vector<FixedPoint>& pts) {
+        if (pts.size() > std::numeric_limits<std::uint32_t>::max()) {
+            throw std::runtime_error("Relation way polyline exceeds uint32_t max size");
+        }
+        const std::uint32_t count = static_cast<std::uint32_t>(pts.size());
+        const std::uint64_t offset = write_pos_;
+        append_bytes(&count, sizeof(count));
+        if (count > 0) {
+            append_bytes(pts.data(), static_cast<std::size_t>(count) * sizeof(FixedPoint));
+        }
+        entries_.push_back(Entry{way_id, offset, count});
+    }
+
+    void finish_writes() {
+        flush_buf();
+        if (out_.is_open()) {
+            out_.close();
+        }
+        if (entries_.empty()) {
+            return;
+        }
+        std::sort(entries_.begin(), entries_.end(),
+                  [](const Entry& a, const Entry& b) { return a.way_id < b.way_id; });
+        fd_ = ::open(path_.c_str(), O_RDONLY);
+        if (fd_ < 0) {
+            throw std::runtime_error("Failed to open relation way store for reading: " + path_);
+        }
+    }
+
+    bool get(std::int64_t way_id, std::vector<FixedPoint>& out_pts) const {
+        if (entries_.empty() || fd_ < 0) return false;
+        auto it = std::lower_bound(
+            entries_.begin(), entries_.end(), way_id,
+            [](const Entry& e, std::int64_t key) { return e.way_id < key; });
+        if (it == entries_.end() || it->way_id != way_id) return false;
+
+        out_pts.resize(it->count);
+        if (it->count == 0) return true;
+
+        std::size_t remaining = static_cast<std::size_t>(it->count) * sizeof(FixedPoint);
+        char* dst = reinterpret_cast<char*>(out_pts.data());
+        off_t file_off = static_cast<off_t>(it->offset + sizeof(std::uint32_t));
+        while (remaining > 0) {
+            ssize_t n = ::pread(fd_, dst, remaining, file_off);
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                throw std::runtime_error("pread failed on relation way store: " + path_);
+            }
+            if (n == 0) {
+                throw std::runtime_error("Unexpected EOF in relation way store: " + path_);
+            }
+            dst += n;
+            file_off += n;
+            remaining -= static_cast<std::size_t>(n);
+        }
+        return true;
+    }
+
+    void close() {
+        if (out_.is_open()) {
+            out_.close();
+        }
+        if (fd_ >= 0) {
+            ::close(fd_);
+            fd_ = -1;
+        }
+        std::vector<Entry>().swap(entries_);
+        std::vector<char>().swap(write_buf_);
+        std::error_code ec;
+        std::filesystem::remove(path_, ec);
+    }
+
+private:
+    struct Entry {
+        std::int64_t way_id;
+        std::uint64_t offset;
+        std::uint32_t count;
+    };
+
+    static constexpr std::size_t kWriteBufBytes = 1u << 20; // 1 MB
+
+    void flush_buf() {
+        if (!write_buf_.empty()) {
+            out_.write(write_buf_.data(), static_cast<std::streamsize>(write_buf_.size()));
+            if (!out_) {
+                throw std::runtime_error("Failed writing relation way store: " + path_);
+            }
+            write_buf_.clear();
+        }
+    }
+
+    void append_bytes(const void* data, std::size_t n) {
+        if (write_buf_.size() + n > kWriteBufBytes) {
+            flush_buf();
+        }
+        if (n > kWriteBufBytes) {
+            out_.write(static_cast<const char*>(data), static_cast<std::streamsize>(n));
+            if (!out_) {
+                throw std::runtime_error("Failed writing relation way store: " + path_);
+            }
+        } else {
+            const char* p = static_cast<const char*>(data);
+            write_buf_.insert(write_buf_.end(), p, p + n);
+        }
+        write_pos_ += n;
+    }
+
+    std::string path_;
+    std::ofstream out_;
+    std::vector<char> write_buf_;
+    std::uint64_t write_pos_ = 0;
+    std::vector<Entry> entries_;
+    int fd_ = -1;
+};
+
 // ============================================================================
 // Ring merger for multipolygons
 // ============================================================================
@@ -1874,7 +2006,7 @@ struct Pass2Handler : public osmium::handler::Handler {
     OsmDatasetSummary& summary;
     TileSpillWriter& minimap_spiller;
     const std::vector<std::int64_t>& relation_way_ids;
-    std::unordered_map<std::int64_t, std::vector<FixedPoint>>& relation_way_polylines;
+    RelWayPolylineStore& relation_way_polylines;
     FlatNodeDegreeMap& routable_node_degree;
     std::ofstream& routable_tmp_out;
     const EmitAddrFn& emit_addr;
@@ -1883,7 +2015,7 @@ struct Pass2Handler : public osmium::handler::Handler {
     Pass2Handler(
         const MmapNodeStore& ns, const RegionProfile& prof, OsmDatasetSummary& sum,
         TileSpillWriter& ms, const std::vector<std::int64_t>& rwi,
-        std::unordered_map<std::int64_t, std::vector<FixedPoint>>& rwp,
+        RelWayPolylineStore& rwp,
         FlatNodeDegreeMap& rnd,
         std::ofstream& rto,
         const EmitAddrFn& ea,
@@ -1947,7 +2079,7 @@ struct Pass2Handler : public osmium::handler::Handler {
         }
 
         if (in_rel) {
-            relation_way_polylines.emplace(w.id(), pts);
+            relation_way_polylines.put(w.id(), pts);
         }
 
         if (road_style >= 0 || minimap_rail || a_style >= 0) {
@@ -2058,6 +2190,7 @@ OsmReader::Result OsmReader::read_pbf(const CompileConfig& cfg, const RegionProf
     const std::string addr_tmp_path = (std::filesystem::path(cfg.work_dir) / "addr_raw_tmp.bin").string();
     const std::string poi_tmp_path = (std::filesystem::path(cfg.work_dir) / "poi_raw_tmp.bin").string();
     const std::string rel_tmp_path = (std::filesystem::path(cfg.work_dir) / "relations_tmp.bin").string();
+    const std::string rel_ways_tmp_path = (std::filesystem::path(cfg.work_dir) / "rel_ways_tmp.bin").string();
 
     MmapNodeStore node_store(node_store_path);
     TileSpillWriter road_spiller(cfg.work_dir, "roads", result.summary.num_buckets);
@@ -2179,7 +2312,7 @@ OsmReader::Result OsmReader::read_pbf(const CompileConfig& cfg, const RegionProf
     // ------------------------------------------------------------------------
     // Pass 2: Ways
     // ------------------------------------------------------------------------
-    std::unordered_map<std::int64_t, std::vector<FixedPoint>> relation_way_polylines;
+    RelWayPolylineStore relation_way_polylines(rel_ways_tmp_path);
     FlatNodeDegreeMap routable_node_degree;
     std::ofstream routable_tmp_out(routable_tmp_path, std::ios::binary | std::ios::trunc);
 
@@ -2192,6 +2325,7 @@ OsmReader::Result OsmReader::read_pbf(const CompileConfig& cfg, const RegionProf
         osmium::apply(reader2, h2);
         reader2.close();
     }
+    relation_way_polylines.finish_writes();
     node_store.close_mmap();
     {
         std::error_code rm_ec;
@@ -2214,12 +2348,12 @@ OsmReader::Result OsmReader::read_pbf(const CompileConfig& cfg, const RegionProf
                               std::vector<std::vector<FixedPoint>>& inner_rings) -> bool {
         std::vector<std::vector<FixedPoint>> outer_ways;
         std::vector<std::vector<FixedPoint>> inner_ways;
+        std::vector<FixedPoint> pts;
         for (const auto& m : rel.members) {
             if (m.type != 'w') continue;
-            auto it = relation_way_polylines.find(m.ref);
-            if (it == relation_way_polylines.end()) return false;
-            if (m.role == "inner") inner_ways.push_back(it->second);
-            else outer_ways.push_back(it->second);
+            if (!relation_way_polylines.get(m.ref, pts)) return false;
+            if (m.role == "inner") inner_ways.push_back(std::move(pts));
+            else outer_ways.push_back(std::move(pts));
         }
         outer_rings = merge_rings(std::move(outer_ways));
         if (outer_rings.empty()) return false;
@@ -2282,18 +2416,18 @@ OsmReader::Result OsmReader::read_pbf(const CompileConfig& cfg, const RegionProf
                 } else if (type == "waterway") {
                     std::string label = collapse_spaces(get_tag_or_empty(rel.tags, "name"));
                     if (label.empty()) continue;
-                    const std::vector<FixedPoint>* best_pts = nullptr;
+                    std::vector<FixedPoint> best_pts;
+                    std::vector<FixedPoint> cur_pts;
                     for (const auto& m : rel.members) {
                         if (m.type != 'w') continue;
                         if (m.role != "main_stream" && m.role != "outer") continue;
-                        auto it = relation_way_polylines.find(m.ref);
-                        if (it == relation_way_polylines.end() || it->second.empty()) continue;
-                        if (!best_pts || it->second.size() > best_pts->size()) {
-                            best_pts = &it->second;
+                        if (!relation_way_polylines.get(m.ref, cur_pts) || cur_pts.empty()) continue;
+                        if (cur_pts.size() > best_pts.size()) {
+                            best_pts = std::move(cur_pts);
                         }
                     }
-                    if (best_pts) {
-                        FixedPoint mid = (*best_pts)[best_pts->size() / 2];
+                    if (!best_pts.empty()) {
+                        FixedPoint mid = best_pts[best_pts.size() / 2];
                         MinimapFeature mf;
                         mf.kind = 2;
                         mf.layer_type = 70;
@@ -2383,7 +2517,7 @@ OsmReader::Result OsmReader::read_pbf(const CompileConfig& cfg, const RegionProf
         std::filesystem::remove(rel_tmp_path, rm_ec);
     }
     result.admin_index.build_index();
-    std::unordered_map<std::int64_t, std::vector<FixedPoint>>().swap(relation_way_polylines);
+    relation_way_polylines.close();
     std::vector<std::int64_t>().swap(relation_way_ids);
 
     // ------------------------------------------------------------------------
