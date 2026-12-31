@@ -51,6 +51,99 @@ constexpr std::size_t kSlottedPageCut = 32768;
 constexpr std::size_t kGroup14_15PageMin = 16384;
 constexpr std::size_t kGroup16PointsPerPage = 4096;
 
+/// Compact open-addressed hash table mapping 64-bit node IDs to (lat_e5, lon_e5).
+/// Eliminates per-node heap allocations compared to std::unordered_map.
+class FlatNodeCoordMap {
+public:
+    struct Entry {
+        std::int64_t key = kEmptyKey;
+        std::int32_t lat_e5 = 0;
+        std::int32_t lon_e5 = 0;
+    };
+
+    FlatNodeCoordMap() = default;
+
+    void emplace(std::int64_t key, std::int32_t lat_e5, std::int32_t lon_e5) {
+        if (key == kEmptyKey) {
+            if (!has_empty_key_) {
+                has_empty_key_ = true;
+                empty_entry_ = {kEmptyKey, lat_e5, lon_e5};
+            }
+            return;
+        }
+        if ((size_ + 1) * 10 >= slots_.size() * 7) {
+            rehash(slots_.empty() ? 1024 : slots_.size() * 2);
+        }
+        const std::size_t mask = slots_.size() - 1;
+        std::size_t idx = hash_key(key) & mask;
+        while (true) {
+            Entry& e = slots_[idx];
+            if (e.key == kEmptyKey) {
+                e = {key, lat_e5, lon_e5};
+                ++size_;
+                return;
+            }
+            if (e.key == key) {
+                return; // Keep first-inserted value, matching std::unordered_map::emplace.
+            }
+            idx = (idx + 1) & mask;
+        }
+    }
+
+    const Entry* find(std::int64_t key) const {
+        if (key == kEmptyKey) {
+            return has_empty_key_ ? &empty_entry_ : nullptr;
+        }
+        if (slots_.empty()) {
+            return nullptr;
+        }
+        const std::size_t mask = slots_.size() - 1;
+        std::size_t idx = hash_key(key) & mask;
+        while (true) {
+            const Entry& e = slots_[idx];
+            if (e.key == key) {
+                return &e;
+            }
+            if (e.key == kEmptyKey) {
+                return nullptr;
+            }
+            idx = (idx + 1) & mask;
+        }
+    }
+
+private:
+    static constexpr std::int64_t kEmptyKey = std::numeric_limits<std::int64_t>::min();
+
+    static inline std::size_t hash_key(std::int64_t key) {
+        std::uint64_t x = static_cast<std::uint64_t>(key);
+        x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+        x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+        x = x ^ (x >> 31);
+        return static_cast<std::size_t>(x);
+    }
+
+    void rehash(std::size_t new_cap) {
+        std::vector<Entry> next(new_cap);
+        const std::size_t mask = new_cap - 1;
+        for (const Entry& e : slots_) {
+            if (e.key == kEmptyKey) {
+                continue;
+            }
+            std::size_t idx = hash_key(e.key) & mask;
+            while (next[idx].key != kEmptyKey) {
+                idx = (idx + 1) & mask;
+            }
+            next[idx] = e;
+        }
+        slots_.swap(next);
+    }
+
+    std::vector<Entry> slots_;
+    std::size_t size_ = 0;
+    Entry empty_entry_{kEmptyKey, 0, 0};
+    bool has_empty_key_ = false;
+};
+
 inline std::uint32_t ieee_crc32(std::uint32_t crc, const std::uint8_t* data, std::size_t len) {
     return libdeflate_crc32(crc, data, len);
 }
@@ -1574,38 +1667,50 @@ void pack_street_point_runs(std::vector<Triple>& triples, std::vector<PageWithBo
         if (a.name_id != b.name_id) return a.name_id < b.name_id;
         return a.point_id < b.point_id;
     });
-    std::map<std::uint64_t, std::vector<Triple>> buckets;
+    std::vector<std::pair<std::uint64_t, Triple>> bucket_entries;
+    bucket_entries.reserve(triples.size());
     std::uint64_t prev_key = std::numeric_limits<std::uint64_t>::max();
     for (const auto& t : triples) {
         std::uint64_t key = (static_cast<std::uint64_t>(t.scope) << 24) | (t.name_id & 0xFFFFFFu);
         if (key == prev_key) continue;
         prev_key = key;
         std::uint64_t bkey = (static_cast<std::uint64_t>(t.scope) << 16) | ((t.name_id >> 8) & 0xFFFFu);
-        buckets[bkey].push_back(t);
+        bucket_entries.emplace_back(bkey, t);
     }
     triples.clear();
+
+    std::stable_sort(bucket_entries.begin(), bucket_entries.end(),
+                     [](const auto& a, const auto& b) { return a.first < b.first; });
 
     std::vector<std::uint8_t> page_buf;
     std::uint32_t last_scope = 0;
     std::uint32_t last_name = 0;
-    for (const auto& kv : buckets) {
-        const auto& pairs = kv.second;
-        std::uint32_t scope = pairs[0].scope;
-        std::uint32_t high_bucket = (pairs[0].name_id >> 8) & 0xFFFFu;
+    std::size_t run_start = 0;
+    while (run_start < bucket_entries.size()) {
+        const std::uint64_t bkey = bucket_entries[run_start].first;
+        std::size_t run_end = run_start + 1;
+        while (run_end < bucket_entries.size() && bucket_entries[run_end].first == bkey) {
+            ++run_end;
+        }
+        const std::size_t count = run_end - run_start;
+        const std::uint32_t scope = bucket_entries[run_start].second.scope;
+        const std::uint32_t high_bucket = (bucket_entries[run_start].second.name_id >> 8) & 0xFFFFu;
         append_u16_le(page_buf, static_cast<std::uint16_t>(scope & 0xFFFFu));
         append_u16_le(page_buf, static_cast<std::uint16_t>(high_bucket));
-        append_u16_le(page_buf, static_cast<std::uint16_t>(pairs.size()));
-        for (const auto& p : pairs) {
+        append_u16_le(page_buf, static_cast<std::uint16_t>(count));
+        for (std::size_t i = run_start; i < run_end; ++i) {
+            const auto& p = bucket_entries[i].second;
             append_u24_le(page_buf, p.name_id);
             append_u24_le(page_buf, p.point_id);
         }
         last_scope = scope;
-        last_name = pairs.back().name_id;
+        last_name = bucket_entries[run_end - 1].second.name_id;
         if (page_buf.size() >= kGroup14_15PageMin) {
             std::uint32_t bound = (last_scope << 15) | ((last_name >> 8) & 0x7FFFu);
             out_pages.push_back({std::move(page_buf), bound});
             page_buf.clear();
         }
+        run_start = run_end;
     }
     if (!page_buf.empty()) {
         std::uint32_t bound = (last_scope << 15) | ((last_name >> 8) & 0x7FFFu);
@@ -2775,16 +2880,17 @@ AcCompiler::Result AcCompiler::compile(
             std::vector<std::int64_t> endpoint_nodes;
             std::vector<HousePointSpec> houses;
         };
-        std::map<std::string, std::map<std::string, StreetAccum>> by_city;
+        using StreetMap = std::unordered_map<std::string, StreetAccum>;
+        std::unordered_map<std::string, StreetMap> by_city;
         std::unordered_map<std::string, std::set<std::string>> city_zips;
-        std::unordered_map<std::int64_t, std::pair<std::int32_t, std::int32_t>> node_coords;
+        FlatNodeCoordMap node_coords;
 
         const std::uint8_t* cur = seg_file.begin();
         const std::uint8_t* end = seg_file.end();
         SpilledSegment sseg;
         while (read_spilled_segment(cur, end, sseg)) {
-            node_coords.emplace(sseg.start_node_id, std::make_pair(sseg.start_lat_e5, sseg.start_lon_e5));
-            node_coords.emplace(sseg.end_node_id, std::make_pair(sseg.end_lat_e5, sseg.end_lon_e5));
+            node_coords.emplace(sseg.start_node_id, sseg.start_lat_e5, sseg.start_lon_e5);
+            node_coords.emplace(sseg.end_node_id, sseg.end_lat_e5, sseg.end_lon_e5);
             auto& sa = by_city[sseg.city][sseg.street];
             sa.map_refs.push_back({sseg.map_ref_first, sseg.map_ref_second});
             sa.endpoint_nodes.push_back(sseg.start_node_id);
@@ -2796,26 +2902,49 @@ AcCompiler::Result AcCompiler::compile(
         }
         seg_file.close();
 
+        // Build deterministic sorted views of cities and streets only once for lookups/emission.
+        std::vector<std::pair<const std::string*, StreetMap*>> lex_cities;
+        lex_cities.reserve(by_city.size());
+        for (auto& ckv : by_city) {
+            lex_cities.emplace_back(&ckv.first, &ckv.second);
+        }
+        std::sort(lex_cities.begin(), lex_cities.end(),
+                  [](const auto& a, const auto& b) { return *a.first < *b.first; });
+
+        auto sorted_streets_of = [](StreetMap& st_map) {
+            std::vector<std::pair<const std::string*, StreetAccum*>> out;
+            out.reserve(st_map.size());
+            for (auto& skv : st_map) {
+                out.emplace_back(&skv.first, &skv.second);
+            }
+            std::sort(out.begin(), out.end(),
+                      [](const auto& a, const auto& b) { return *a.first < *b.first; });
+            return out;
+        };
+
         // Attach houses from addr_X.bin
         fs::path addr_path = spill_dir / ("addr_" + std::to_string(src_state_idx) + ".bin");
         MappedSpillFile addr_file;
         if (addr_file.open(addr_path)) {
             // Build per-city lookup maps
             struct CityLookups {
-                std::map<std::string, StreetAccum>* exact = nullptr;
+                StreetMap* exact = nullptr;
                 std::unordered_map<std::string, StreetAccum*> upper;
                 std::unordered_map<std::string, StreetAccum*> canon;
             };
             std::unordered_map<std::string, CityLookups> city_lookups;
-            for (auto& ckv : by_city) {
+            city_lookups.reserve(lex_cities.size());
+            for (const auto& c_entry : lex_cities) {
                 CityLookups cl;
-                cl.exact = &ckv.second;
-                for (auto& skv : ckv.second) {
-                    cl.upper.emplace(to_upper_ascii(skv.first), &skv.second);
-                    std::string ck = canonical_street_key(skv.first);
-                    if (!ck.empty()) cl.canon.emplace(ck, &skv.second);
+                cl.exact = c_entry.second;
+                cl.upper.reserve(c_entry.second->size());
+                cl.canon.reserve(c_entry.second->size());
+                for (const auto& s_entry : sorted_streets_of(*c_entry.second)) {
+                    cl.upper.emplace(to_upper_ascii(*s_entry.first), s_entry.second);
+                    std::string ck = canonical_street_key(*s_entry.first);
+                    if (!ck.empty()) cl.canon.emplace(std::move(ck), s_entry.second);
                 }
-                city_lookups.emplace(to_upper_ascii(ckv.first), std::move(cl));
+                city_lookups.emplace(to_upper_ascii(*c_entry.first), std::move(cl));
             }
             SpilledAddr sap;
             struct SpatialSeg {
@@ -2836,17 +2965,17 @@ AcCompiler::Result AcCompiler::compile(
             auto ensure_spatial_grid = [&]() {
                 if (grid_built) return;
                 grid_built = true;
-                for (auto& ckv : by_city) {
-                    for (auto& skv : ckv.second) {
-                        std::string ck = canonical_street_key(skv.first);
-                        const auto& eps = skv.second.endpoint_nodes;
+                for (const auto& c_entry : lex_cities) {
+                    for (const auto& s_entry : sorted_streets_of(*c_entry.second)) {
+                        std::string ck = canonical_street_key(*s_entry.first);
+                        const auto& eps = s_entry.second->endpoint_nodes;
                         for (std::size_t ei = 0; ei + 1 < eps.size(); ei += 2) {
-                            auto it0 = node_coords.find(eps[ei]);
-                            auto it1 = node_coords.find(eps[ei + 1]);
-                            if (it0 == node_coords.end() || it1 == node_coords.end()) continue;
-                            SpatialSeg ss{it0->second.first, it0->second.second,
-                                          it1->second.first, it1->second.second,
-                                          ck, ckv.first, &skv.second};
+                            const auto* n0 = node_coords.find(eps[ei]);
+                            const auto* n1 = node_coords.find(eps[ei + 1]);
+                            if (!n0 || !n1) continue;
+                            SpatialSeg ss{n0->lat_e5, n0->lon_e5,
+                                          n1->lat_e5, n1->lon_e5,
+                                          ck, *c_entry.first, s_entry.second};
                             std::int32_t mid_lat = (ss.lat0 + ss.lat1) / 2;
                             std::int32_t mid_lon = (ss.lon0 + ss.lon1) / 2;
                             spatial_grid[grid_key(cell_of(mid_lat), cell_of(mid_lon))].push_back(std::move(ss));
@@ -2945,22 +3074,22 @@ AcCompiler::Result AcCompiler::compile(
             }
         }
 
-        std::vector<std::string> sorted_cities;
-        sorted_cities.reserve(by_city.size());
-        for (const auto& kv : by_city) sorted_cities.push_back(kv.first);
-        std::sort(sorted_cities.begin(), sorted_cities.end(),
-                  [](const std::string& a, const std::string& b) {
-                      return to_upper_ascii(a) < to_upper_ascii(b);
+        std::sort(lex_cities.begin(), lex_cities.end(),
+                  [](const auto& a, const auto& b) {
+                      std::string ua = to_upper_ascii(*a.first);
+                      std::string ub = to_upper_ascii(*b.first);
+                      if (ua != ub) return ua < ub;
+                      return *a.first < *b.first;
                   });
 
         std::unordered_map<std::int64_t, std::vector<std::uint32_t>> node_to_streets;
         std::uint32_t street_ordinal = 0;
         std::uint32_t cluster_key = 0;
 
-        out_cities.reserve(sorted_cities.size());
-        for (std::size_t ci = 0; ci < sorted_cities.size(); ++ci) {
-            const std::string& cname = sorted_cities[ci];
-            auto& st_map = by_city[cname];
+        out_cities.reserve(lex_cities.size());
+        for (std::size_t ci = 0; ci < lex_cities.size(); ++ci) {
+            const std::string& cname = *lex_cities[ci].first;
+            auto& st_map = *lex_cities[ci].second;
             CitySpec cs;
             cs.display_name = cname;
             cs.lat_e5 = (ci < expected_cities.size()) ? expected_cities[ci].lat_e5 : center_lat_e5;
@@ -2971,19 +3100,20 @@ AcCompiler::Result AcCompiler::compile(
                 cs.postal_codes.assign(cz_it->second.begin(), cz_it->second.end());
             }
             cs.streets.reserve(st_map.size());
-            for (auto& skv : st_map) {
+            for (const auto& s_entry : sorted_streets_of(st_map)) {
                 std::uint32_t sid = street_ordinal++;
-                for (std::int64_t nid : skv.second.endpoint_nodes) {
+                auto& accum = *s_entry.second;
+                for (std::int64_t nid : accum.endpoint_nodes) {
                     auto& vec = node_to_streets[nid];
                     if (vec.empty() || vec.back() != sid) {
                         vec.push_back(sid);
                     }
                 }
                 StreetSpec ss;
-                ss.primary_name = skv.first;
-                ss.postal_codes.assign(skv.second.zips.begin(), skv.second.zips.end());
-                ss.map_refs = std::move(skv.second.map_refs);
-                ss.house_points = std::move(skv.second.houses);
+                ss.primary_name = *s_entry.first;
+                ss.postal_codes.assign(accum.zips.begin(), accum.zips.end());
+                ss.map_refs = std::move(accum.map_refs);
+                ss.house_points = std::move(accum.houses);
                 cs.streets.push_back(std::move(ss));
             }
             out_cities.push_back(std::move(cs));
@@ -2991,9 +3121,9 @@ AcCompiler::Result AcCompiler::compile(
 
         for (auto& nkv : node_to_streets) {
             if (nkv.second.size() >= 2) {
-                auto cit = node_coords.find(nkv.first);
-                if (cit != node_coords.end()) {
-                    out_intersections.push_back({cit->second.first, cit->second.second, std::move(nkv.second)});
+                const auto* cit = node_coords.find(nkv.first);
+                if (cit != nullptr) {
+                    out_intersections.push_back({cit->lat_e5, cit->lon_e5, std::move(nkv.second)});
                 }
             }
         }
