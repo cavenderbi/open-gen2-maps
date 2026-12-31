@@ -20,6 +20,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace osm2sync {
@@ -196,43 +197,64 @@ int tolerance_bucket(int level) {
     return 0;
 }
 
-double perpendicular_distance(const FixedPoint& p, const FixedPoint& a, const FixedPoint& b) {
-    double dx = static_cast<double>(b.lat_e5) - static_cast<double>(a.lat_e5);
-    double dy = static_cast<double>(b.lon_e5) - static_cast<double>(a.lon_e5);
-    double len_sq = dx * dx + dy * dy;
-    if (len_sq == 0.0) {
-        return std::hypot(
-            static_cast<double>(p.lat_e5) - static_cast<double>(a.lat_e5),
-            static_cast<double>(p.lon_e5) - static_cast<double>(a.lon_e5));
-    }
-    double cross = std::abs(
-        dy * (static_cast<double>(p.lat_e5) - static_cast<double>(a.lat_e5)) -
-        dx * (static_cast<double>(p.lon_e5) - static_cast<double>(a.lon_e5)));
-    return cross / std::sqrt(len_sq);
-}
-
 void douglas_peucker(
     const std::vector<FixedPoint>& pts,
     std::size_t first,
     std::size_t last,
-    double tol,
+    double tol_sq,
     std::vector<std::uint8_t>& keep) {
     if (last <= first + 1) return;
-    double max_dist = -1.0;
-    std::size_t max_idx = first;
-    const auto& a = pts[first];
-    const auto& b = pts[last];
-    for (std::size_t i = first + 1; i < last; ++i) {
-        double d = perpendicular_distance(pts[i], a, b);
-        if (d > max_dist) {
-            max_dist = d;
-            max_idx = i;
+
+    thread_local std::vector<std::pair<std::size_t, std::size_t>> stack;
+    stack.clear();
+    stack.emplace_back(first, last);
+
+    while (!stack.empty()) {
+        const auto [lo, hi] = stack.back();
+        stack.pop_back();
+        if (hi <= lo + 1) continue;
+
+        const double ax = static_cast<double>(pts[lo].lat_e5);
+        const double ay = static_cast<double>(pts[lo].lon_e5);
+        const double dx = static_cast<double>(pts[hi].lat_e5) - ax;
+        const double dy = static_cast<double>(pts[hi].lon_e5) - ay;
+        const double len_sq = dx * dx + dy * dy;
+
+        std::size_t max_idx = lo;
+        bool exceeded = false;
+
+        if (len_sq == 0.0) {
+            double max_dist_sq = -1.0;
+            for (std::size_t i = lo + 1; i < hi; ++i) {
+                const double px = static_cast<double>(pts[i].lat_e5) - ax;
+                const double py = static_cast<double>(pts[i].lon_e5) - ay;
+                const double d_sq = px * px + py * py;
+                if (d_sq > max_dist_sq) {
+                    max_dist_sq = d_sq;
+                    max_idx = i;
+                }
+            }
+            exceeded = max_dist_sq > tol_sq;
+        } else {
+            double max_cross_sq = -1.0;
+            for (std::size_t i = lo + 1; i < hi; ++i) {
+                const double cross =
+                    dy * (static_cast<double>(pts[i].lat_e5) - ax) -
+                    dx * (static_cast<double>(pts[i].lon_e5) - ay);
+                const double c_sq = cross * cross;
+                if (c_sq > max_cross_sq) {
+                    max_cross_sq = c_sq;
+                    max_idx = i;
+                }
+            }
+            exceeded = max_cross_sq > tol_sq * len_sq;
         }
-    }
-    if (max_dist > tol && max_idx > first && max_idx < last) {
-        keep[max_idx] = 1;
-        douglas_peucker(pts, first, max_idx, tol, keep);
-        douglas_peucker(pts, max_idx, last, tol, keep);
+
+        if (exceeded && max_idx > lo && max_idx < hi) {
+            keep[max_idx] = 1;
+            if (max_idx + 1 < hi) stack.emplace_back(max_idx, hi);
+            if (lo + 1 < max_idx) stack.emplace_back(lo, max_idx);
+        }
     }
 }
 
@@ -269,30 +291,42 @@ std::vector<FixedPoint> simplify_coords_preserving_bounds(
         if (coords[i].lon_e5 > coords[max_lon_idx].lon_e5) max_lon_idx = i;
     }
 
-    std::vector<std::size_t> pinned = {0, n - 1, min_lat_idx, max_lat_idx, min_lon_idx, max_lon_idx};
+    std::array<std::size_t, 6> pinned = {0, n - 1, min_lat_idx, max_lat_idx, min_lon_idx, max_lon_idx};
     std::sort(pinned.begin(), pinned.end());
-    pinned.erase(std::unique(pinned.begin(), pinned.end()), pinned.end());
+    auto pinned_end = std::unique(pinned.begin(), pinned.end());
 
-    std::vector<std::uint8_t> keep(n, 0);
+    thread_local std::vector<std::uint8_t> keep;
+    keep.assign(n, 0);
+    const double tol_sq = tol * tol;
+
     std::size_t prev = 0;
     bool has_prev = false;
-    for (std::size_t idx : pinned) {
+    for (auto it = pinned.begin(); it != pinned_end; ++it) {
+        const std::size_t idx = *it;
         keep[idx] = 1;
         if (has_prev && idx > prev + 1) {
-            douglas_peucker(coords, prev, idx, tol, keep);
+            douglas_peucker(coords, prev, idx, tol_sq, keep);
         }
         prev = idx;
         has_prev = true;
     }
 
-    std::vector<FixedPoint> kept;
-    kept.reserve(n);
+    std::vector<FixedPoint> out;
+    out.reserve(n);
     for (std::size_t i = 0; i < n; ++i) {
         if (keep[i]) {
-            kept.push_back(coords[i]);
+            const auto& c = coords[i];
+            if (out.empty() || out.back().lat_e5 != c.lat_e5 || out.back().lon_e5 != c.lon_e5) {
+                out.push_back(c);
+            }
         }
     }
-    return dedupe_ring_or_line(kept, closed);
+    if (closed && !out.empty()) {
+        if (out.back().lat_e5 != out.front().lat_e5 || out.back().lon_e5 != out.front().lon_e5) {
+            out.push_back(out.front());
+        }
+    }
+    return out;
 }
 
 struct SimplifiedGeometry {
