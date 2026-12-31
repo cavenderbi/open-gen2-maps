@@ -81,7 +81,9 @@ jobs:
             "" \
             "### Regions Included" \
             "- **North America**: \`north-america\`" \
-            "- **Europe**: \`europe\`" \
+            "- **Western Europe**: \`western-europe\`" \
+            "- **Eastern Europe**: \`eastern-europe\`" \
+            "- **Nordic Europe**: \`nordic-europe\`" \
             "- **Asia**: \`asia\`" \
             "- **South America**: \`south-america\`" \
             "- **Africa**: \`africa\`" \
@@ -112,19 +114,60 @@ jobs:
   build-maps:
     name: Compile ${{ matrix.name }}
     needs: prepare
-    runs-on: [self-hosted, Linux, X64, ser5]
-    timeout-minutes: 720
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
     strategy:
       fail-fast: false
-      max-parallel: 1
       matrix:
         include:
           - name: north-america
             url: https://download.geofabrik.de/north-america-latest.osm.pbf
             region: NA
             subregion: NA_UC
-          - name: europe
-            url: https://download.geofabrik.de/europe-latest.osm.pbf
+          - name: western-europe
+            url: >-
+              https://download.geofabrik.de/europe/dach-latest.osm.pbf
+              https://download.geofabrik.de/europe/france-latest.osm.pbf
+              https://download.geofabrik.de/europe/britain-and-ireland-latest.osm.pbf
+              https://download.geofabrik.de/europe/italy-latest.osm.pbf
+              https://download.geofabrik.de/europe/spain-latest.osm.pbf
+              https://download.geofabrik.de/europe/netherlands-latest.osm.pbf
+              https://download.geofabrik.de/europe/belgium-latest.osm.pbf
+              https://download.geofabrik.de/europe/portugal-latest.osm.pbf
+              https://download.geofabrik.de/europe/luxembourg-latest.osm.pbf
+            region: EU
+            subregion: EU
+          - name: eastern-europe
+            url: >-
+              https://download.geofabrik.de/europe/poland-latest.osm.pbf
+              https://download.geofabrik.de/europe/czech-republic-latest.osm.pbf
+              https://download.geofabrik.de/europe/slovakia-latest.osm.pbf
+              https://download.geofabrik.de/europe/hungary-latest.osm.pbf
+              https://download.geofabrik.de/europe/romania-latest.osm.pbf
+              https://download.geofabrik.de/europe/bulgaria-latest.osm.pbf
+              https://download.geofabrik.de/europe/greece-latest.osm.pbf
+              https://download.geofabrik.de/europe/croatia-latest.osm.pbf
+              https://download.geofabrik.de/europe/slovenia-latest.osm.pbf
+              https://download.geofabrik.de/europe/serbia-latest.osm.pbf
+              https://download.geofabrik.de/europe/bosnia-herzegovina-latest.osm.pbf
+              https://download.geofabrik.de/europe/albania-latest.osm.pbf
+              https://download.geofabrik.de/europe/macedonia-latest.osm.pbf
+              https://download.geofabrik.de/europe/montenegro-latest.osm.pbf
+              https://download.geofabrik.de/europe/moldova-latest.osm.pbf
+              https://download.geofabrik.de/europe/ukraine-latest.osm.pbf
+              https://download.geofabrik.de/europe/belarus-latest.osm.pbf
+            region: EU
+            subregion: EU
+          - name: nordic-europe
+            url: >-
+              https://download.geofabrik.de/europe/denmark-latest.osm.pbf
+              https://download.geofabrik.de/europe/norway-latest.osm.pbf
+              https://download.geofabrik.de/europe/sweden-latest.osm.pbf
+              https://download.geofabrik.de/europe/finland-latest.osm.pbf
+              https://download.geofabrik.de/europe/iceland-latest.osm.pbf
+              https://download.geofabrik.de/europe/estonia-latest.osm.pbf
+              https://download.geofabrik.de/europe/latvia-latest.osm.pbf
+              https://download.geofabrik.de/europe/lithuania-latest.osm.pbf
             region: EU
             subregion: EU
           - name: asia
@@ -135,56 +178,6 @@ jobs:
             url: https://download.geofabrik.de/africa-latest.osm.pbf
             region: EU
             subregion: EU
-
-    steps:
-      - name: Check if region is selected
-        id: filter
-        run: |
-          FILTER="${{ github.event.inputs.regions || 'all' }}"
-          if [[ "$FILTER" == "all" || -z "$FILTER" ]]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          elif [[ ",${FILTER}," == *",${{ matrix.name }},"* ]]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Clean previous work directories
-        if: steps.filter.outputs.run == 'true'
-        run: |
-          rm -rf work dist cli-dist /tmp/osm2sync-tmp
-          mkdir -p /tmp/osm2sync-tmp
-          df -h /work /tmp
-
-      - name: Checkout repository (for assets/)
-        if: steps.filter.outputs.run == 'true'
-        uses: actions/checkout@v7
-
-      - name: Compile and package ${{ matrix.name }}
-        if: steps.filter.outputs.run == 'true'
-        uses: ./.github/actions/compile-region
-        with:
-          name: ${{ matrix.name }}
-          url: ${{ matrix.url }}
-          region: ${{ matrix.region }}
-          subregion: ${{ matrix.subregion }}
-          cli_tag: ${{ needs.prepare.outputs.cli_tag }}
-          osm_version: ${{ needs.prepare.outputs.osm_version }}
-          map_date: ${{ needs.prepare.outputs.map_date }}
-          map_month: ${{ needs.prepare.outputs.map_month }}
-          release_tag: ${{ needs.prepare.outputs.release_tag }}
-          github_token: ${{ github.token }}
-          github_repo: ${{ github.repository }}
-
-  build-maps-small:
-    name: Compile ${{ matrix.name }} (GitHub runner)
-    needs: prepare
-    runs-on: ubuntu-latest
-    timeout-minutes: 360
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
           - name: south-america
             url: https://download.geofabrik.de/south-america-latest.osm.pbf
             region: NA

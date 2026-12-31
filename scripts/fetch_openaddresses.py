@@ -15,11 +15,16 @@ REGION_COUNTRIES = {
     "north-america": {"us", "ca", "mx", "bm", "gl", "pm"},
     "central-america": {"bz", "cr", "sv", "gt", "hn", "ni", "pa", "cu", "do", "ht", "jm", "pr", "tt", "bs", "bb", "ky"},
     "south-america": {"ar", "bo", "br", "cl", "co", "ec", "fk", "gf", "gy", "py", "pe", "sr", "uy", "ve"},
-    "europe": {
-        "ad", "al", "at", "ax", "ba", "be", "bg", "by", "ch", "cy", "cz", "de", "dk", "ee", "es",
-        "fi", "fo", "fr", "gb", "gg", "gi", "gr", "hr", "hu", "ie", "im", "is", "it", "je", "li",
-        "lt", "lu", "lv", "mc", "md", "me", "mk", "mt", "nl", "no", "pl", "pt", "ro", "rs", "ru",
-        "se", "si", "sk", "sm", "ua", "va", "xk",
+    "western-europe": {
+        "ad", "at", "be", "ch", "de", "es", "fr", "gb", "gg", "gi", "ie", "im", "it", "je", "li",
+        "lu", "mc", "nl", "pt", "sm", "va",
+    },
+    "eastern-europe": {
+        "al", "ba", "bg", "by", "cy", "cz", "gr", "hr", "hu", "md", "me", "mk", "pl", "ro", "rs",
+        "si", "sk", "ua", "xk",
+    },
+    "nordic-europe": {
+        "ax", "dk", "ee", "fi", "fo", "is", "lt", "lv", "no", "se",
     },
     "asia": {
         "ae", "af", "am", "az", "bd", "bh", "bn", "bt", "cn", "ge", "hk", "id", "il", "in", "iq",

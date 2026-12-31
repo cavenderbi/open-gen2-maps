@@ -125,44 +125,47 @@ runs:
         ) > work/overture_places.log 2>&1 &
         OV_PID=$!
 
-        fetch_osm() {
-          REMOTE_MD5=""
-          if curl -fsSL --connect-timeout 15 "${{ inputs.url }}.md5" -o "${OSM_FILE}.remote.md5" 2>/dev/null; then
-            REMOTE_MD5=$(awk '{print $1}' "${OSM_FILE}.remote.md5")
+        fetch_one_osm() {
+          local URL="$1"
+          local OUT_FILE="$2"
+          local REMOTE_MD5=""
+          if curl -fsSL --connect-timeout 15 "${URL}.md5" -o "${OUT_FILE}.remote.md5" 2>/dev/null; then
+            REMOTE_MD5=$(awk '{print $1}' "${OUT_FILE}.remote.md5")
           fi
 
-          if [[ "$USE_CACHE" == "true" && -f "$OSM_FILE" && -n "$REMOTE_MD5" && -f "${OSM_FILE}.md5" ]]; then
-            LOCAL_MD5=$(awk '{print $1}' "${OSM_FILE}.md5")
+          if [[ "$USE_CACHE" == "true" && -f "$OUT_FILE" && -n "$REMOTE_MD5" && -f "${OUT_FILE}.md5" ]]; then
+            local LOCAL_MD5
+            LOCAL_MD5=$(awk '{print $1}' "${OUT_FILE}.md5")
             if [[ "$LOCAL_MD5" == "$REMOTE_MD5" ]]; then
-              echo "Cache hit for ${OSM_FILE} (md5=${REMOTE_MD5})"
-              ls -lh "$OSM_FILE"
-              rm -f "${OSM_FILE}.remote.md5"
+              echo "Cache hit for ${OUT_FILE} (md5=${REMOTE_MD5})"
+              ls -lh "$OUT_FILE"
+              rm -f "${OUT_FILE}.remote.md5"
               return 0
             fi
           fi
 
-          if [[ "$USE_CACHE" == "true" && -f "$OSM_FILE" ]]; then
+          if [[ "$USE_CACHE" == "true" && -f "$OUT_FILE" ]]; then
             if ! command -v pyosmium-up-to-date >/dev/null 2>&1; then
               sudo apt-get update
               sudo apt-get install -y pyosmium
             fi
             if command -v pyosmium-up-to-date >/dev/null 2>&1; then
-              echo "Updating cached ${OSM_FILE} via pyosmium-up-to-date..."
-              UPDATED_FILE="${OSM_FILE%.osm.pbf}.updated.osm.pbf"
+              echo "Updating cached ${OUT_FILE} via pyosmium-up-to-date..."
+              local UPDATED_FILE="${OUT_FILE%.osm.pbf}.updated.osm.pbf"
               rm -f "$UPDATED_FILE"
               set +e
-              pyosmium-up-to-date -v -s 4096 -o "$UPDATED_FILE" "$OSM_FILE"
-              UP_RC=$?
+              pyosmium-up-to-date -v -s 4096 -o "$UPDATED_FILE" "$OUT_FILE"
+              local UP_RC=$?
               set -e
               if [[ "$UP_RC" -eq 0 && -s "$UPDATED_FILE" ]]; then
-                mv "$UPDATED_FILE" "$OSM_FILE"
-                rm -f "${OSM_FILE}.md5" "${OSM_FILE}.remote.md5"
-                ls -lh "$OSM_FILE"
+                mv "$UPDATED_FILE" "$OUT_FILE"
+                rm -f "${OUT_FILE}.md5" "${OUT_FILE}.remote.md5"
+                ls -lh "$OUT_FILE"
                 return 0
               elif [[ "$UP_RC" -eq 3 ]]; then
-                echo "Cached ${OSM_FILE} is already up to date."
-                rm -f "$UPDATED_FILE" "${OSM_FILE}.remote.md5"
-                ls -lh "$OSM_FILE"
+                echo "Cached ${OUT_FILE} is already up to date."
+                rm -f "$UPDATED_FILE" "${OUT_FILE}.remote.md5"
+                ls -lh "$OUT_FILE"
                 return 0
               else
                 echo "pyosmium-up-to-date exited with ${UP_RC}; falling back to full download."
@@ -172,35 +175,63 @@ runs:
           fi
 
           if [[ "$USE_CACHE" != "true" ]]; then
-            JITTER=$((RANDOM % 45))
+            local JITTER=$((RANDOM % 45))
             echo "Staggering download by ${JITTER}s to avoid Geofabrik rate-limits..."
             sleep "$JITTER"
           fi
 
-          PART_FILE="${OSM_FILE}.part"
+          local PART_FILE="${OUT_FILE}.part"
           for attempt in $(seq 1 15); do
-            if curl -fSL -C - --connect-timeout 30 --speed-limit 10240 --speed-time 60 -o "$PART_FILE" "${{ inputs.url }}"; then
+            if curl -fSL -C - --connect-timeout 30 --speed-limit 10240 --speed-time 60 -o "$PART_FILE" "$URL"; then
               break
             fi
             if (( attempt == 15 )); then
-              echo "Failed to download ${{ inputs.url }} after 15 attempts"
+              echo "Failed to download ${URL} after 15 attempts"
               return 1
             fi
-            BACKOFF=$((15 + attempt * 10))
+            local BACKOFF=$((15 + attempt * 10))
             echo "Download interrupted (attempt ${attempt}/15), resuming in ${BACKOFF}s..."
             sleep "$BACKOFF"
           done
 
           if [[ -n "$REMOTE_MD5" ]]; then
+            local ACTUAL_MD5
             ACTUAL_MD5=$(md5sum "$PART_FILE" | awk '{print $1}')
             if [[ "$ACTUAL_MD5" != "$REMOTE_MD5" ]]; then
               echo "MD5 mismatch: got ${ACTUAL_MD5}, expected ${REMOTE_MD5}"
               rm -f "$PART_FILE"
               return 1
             fi
-            mv "${OSM_FILE}.remote.md5" "${OSM_FILE}.md5"
+            mv "${OUT_FILE}.remote.md5" "${OUT_FILE}.md5"
           fi
-          mv "$PART_FILE" "$OSM_FILE"
+          mv "$PART_FILE" "$OUT_FILE"
+          ls -lh "$OUT_FILE"
+        }
+
+        fetch_osm() {
+          read -r -a URLS <<< "${{ inputs.url }}"
+          if (( ${#URLS[@]} == 1 )); then
+            fetch_one_osm "${URLS[0]}" "$OSM_FILE"
+            return $?
+          fi
+
+          if ! command -v osmium >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y osmium-tool
+          fi
+
+          local PART_FILES=()
+          local idx=0
+          for u in "${URLS[@]}"; do
+            local pf="work/${{ inputs.name }}_part_${idx}.osm.pbf"
+            fetch_one_osm "$u" "$pf" || return 1
+            PART_FILES+=("$pf")
+            idx=$((idx + 1))
+          done
+
+          echo "Merging ${#PART_FILES[@]} PBF extracts into ${OSM_FILE}..."
+          osmium merge "${PART_FILES[@]}" -O -o "$OSM_FILE"
+          rm -f "${PART_FILES[@]}"
           ls -lh "$OSM_FILE"
         }
 
