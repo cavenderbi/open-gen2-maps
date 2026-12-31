@@ -16,26 +16,45 @@ namespace {
 
 namespace fs = std::filesystem;
 
-std::string read_vm_hwm() {
+struct ProcMemStats {
+    std::string rss = "n/a";
+    std::string hwm = "n/a";
+};
+
+std::string trim_leading_ws(const std::string& line, std::size_t pos) {
+    while (pos < line.size() && (line[pos] == ' ' || line[pos] == '\t')) {
+        ++pos;
+    }
+    return line.substr(pos);
+}
+
+ProcMemStats read_proc_mem() {
+    ProcMemStats stats;
     std::ifstream is("/proc/self/status");
     std::string line;
+    bool found_rss = false;
+    bool found_hwm = false;
     while (std::getline(is, line)) {
-        if (line.rfind("VmHWM:", 0) == 0) {
-            std::size_t pos = 6;
-            while (pos < line.size() && (line[pos] == ' ' || line[pos] == '\t')) {
-                ++pos;
-            }
-            return line.substr(pos);
+        if (!found_rss && line.rfind("VmRSS:", 0) == 0) {
+            stats.rss = trim_leading_ws(line, 6);
+            found_rss = true;
+        } else if (!found_hwm && line.rfind("VmHWM:", 0) == 0) {
+            stats.hwm = trim_leading_ws(line, 6);
+            found_hwm = true;
+        }
+        if (found_rss && found_hwm) {
+            break;
         }
     }
-    return "n/a";
+    return stats;
 }
 
 void log_stage(const char* stage, std::chrono::steady_clock::time_point start) {
     auto now = std::chrono::steady_clock::now();
     double secs = std::chrono::duration<double>(now - start).count();
-    std::string rss = read_vm_hwm();
-    std::printf("[compile] %-10s %6.2fs  VmHWM: %s\n", stage, secs, rss.c_str());
+    ProcMemStats mem = read_proc_mem();
+    std::printf("[compile] %-10s %6.2fs  VmRSS: %s  VmHWM: %s\n",
+                stage, secs, mem.rss.c_str(), mem.hwm.c_str());
     std::fflush(stdout);
 }
 
