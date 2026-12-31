@@ -60,7 +60,7 @@ runs:
 
     - name: Restore OpenAddresses cache (GitHub-hosted runner)
       if: steps.addr_cache.outputs.use_host_cache != 'true'
-      uses: actions/cache@v4
+      uses: actions/cache@v5
       with:
         path: ${{ steps.addr_cache.outputs.addr_dir }}
         key: oa-${{ inputs.name }}-${{ inputs.map_month }}
@@ -84,7 +84,7 @@ runs:
 
     - name: Restore Overture Places cache (GitHub-hosted runner)
       if: steps.places_cache.outputs.use_host_cache != 'true'
-      uses: actions/cache@v4
+      uses: actions/cache@v5
       with:
         path: ${{ steps.places_cache.outputs.places_dir }}
         key: ov-places-${{ inputs.name }}-${{ inputs.map_month }}

@@ -207,7 +207,22 @@ jobs:
       - name: Free disk space on GitHub runner
         if: steps.filter.outputs.run == 'true'
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo systemctl stop docker docker.socket containerd 2>/dev/null || true
+          sudo swapoff -a 2>/dev/null || true
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /opt/hostedtoolcache/CodeQL \
+            /home/linuxbrew \
+            /usr/share/swift \
+            /usr/local/share/powershell \
+            /usr/local/julia* \
+            /usr/local/lib/node_modules \
+            /opt/az \
+            /usr/share/rust \
+            /var/lib/docker \
+            /mnt/swapfile
           mkdir -p /tmp/osm2sync-tmp
           df -h . /tmp
 
