@@ -23,6 +23,9 @@
 #include <unordered_set>
 #include <utility>
 #include <vector>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 
 namespace osm2sync {
 
@@ -1656,20 +1659,13 @@ struct PoiInput {
     std::string city;
 };
 
-struct TextToken {
-    bool is_literal = false;
-    std::uint16_t phrase_id = 0;
-    bool has_more = false;
-    std::vector<std::uint8_t> utf8_bytes;
-};
-
 struct PhraseCorpus {
     std::vector<std::uint8_t> dict_bytes;
     BuiltBook counts_book;
     BuiltBook literal_book;
     BuiltBook language_book;
     BuiltBook phrase_id_book;
-    std::vector<std::vector<TextToken>> per_poi_tokens;
+    std::unordered_map<std::string, std::uint16_t> phrase_id_map;
 };
 
 BuiltBook build_counts_book() {
@@ -1756,62 +1752,58 @@ std::vector<std::uint8_t> build_phrase_dictionary_5(
     return out;
 }
 
+template <typename Getter>
 PhraseCorpus build_phrase_corpus(
-    const std::vector<std::string>& texts,
+    std::size_t count,
+    Getter&& get_raw_text,
     std::string_view empty_fallback,
     bool is_five_book) {
     std::vector<std::string> phrase_strings;
     std::unordered_map<std::string, std::uint16_t> phrase_id_map;
-    std::vector<std::vector<TextToken>> per_poi_tokens(texts.size());
     std::set<std::uint8_t> literal_byte_set = {0u};
     bool used_literal_fallback = false;
+    std::vector<std::string_view> parts;
+    std::string tok;
 
-    for (std::size_t idx = 0; idx < texts.size(); ++idx) {
-        const std::string& raw = texts[idx];
-        if (raw.empty() && is_five_book) {
-            continue;
-        }
-        std::string clean = normalize_optional(raw);
+    for (std::size_t idx = 0; idx < count; ++idx) {
+        std::string clean = normalize_optional(get_raw_text(idx));
         if (clean.empty()) {
+            if (is_five_book) {
+                continue;
+            }
             clean = empty_fallback.empty() ? "POI" : std::string(empty_fallback);
         }
         // Split by single space
-        std::vector<std::string> parts;
+        parts.clear();
         std::size_t start = 0;
         while (start <= clean.size()) {
             std::size_t sp = clean.find(' ', start);
             if (sp == std::string::npos) {
-                parts.push_back(clean.substr(start));
+                parts.emplace_back(clean.data() + start, clean.size() - start);
                 break;
             }
-            parts.push_back(clean.substr(start, sp - start));
+            parts.emplace_back(clean.data() + start, sp - start);
             start = sp + 1;
         }
-        auto& tokens = per_poi_tokens[idx];
-        tokens.reserve(parts.size());
         for (std::size_t i = 0; i < parts.size(); ++i) {
             const bool has_more = (i + 1) < parts.size();
-            std::string tok = has_more ? (parts[i] + " ") : parts[i];
-            auto it = phrase_id_map.find(tok);
-            if (it != phrase_id_map.end()) {
-                tokens.push_back({false, it->second, false, {}});
-            } else if (phrase_strings.size() < kMaxPhraseDictTokens) {
+            tok.assign(parts[i]);
+            if (has_more) tok.push_back(' ');
+            if (phrase_id_map.find(tok) != phrase_id_map.end()) {
+                continue;
+            }
+            if (phrase_strings.size() < kMaxPhraseDictTokens) {
                 const std::uint16_t id = static_cast<std::uint16_t>(phrase_strings.size());
                 phrase_strings.push_back(tok);
-                phrase_id_map.emplace(std::move(tok), id);
-                tokens.push_back({false, id, false, {}});
+                phrase_id_map.emplace(tok, id);
             } else {
                 used_literal_fallback = true;
-                std::vector<std::uint8_t> clean_word;
-                clean_word.reserve(parts[i].size());
                 for (unsigned char b : parts[i]) {
                     if (b != 0 && b != ' ') {
-                        clean_word.push_back(b);
                         literal_byte_set.insert(b);
                     }
                 }
                 if (has_more) literal_byte_set.insert(static_cast<std::uint8_t>(' '));
-                tokens.push_back({true, 0, has_more, std::move(clean_word)});
             }
         }
     }
@@ -1849,14 +1841,15 @@ PhraseCorpus build_phrase_corpus(
         std::move(literal_book),
         std::move(language_book),
         std::move(phrase_id_book),
-        std::move(per_poi_tokens),
+        std::move(phrase_id_map),
     };
 }
 
 void write_phrase_stream_value(
     LsbBitWriter& bits,
     const PhraseCorpus& corpus,
-    const std::vector<TextToken>& tokens,
+    std::string_view raw_text,
+    std::string_view empty_fallback,
     bool is_five_book) {
     const std::uint8_t one_b = 1u;
     const std::uint8_t zero_b = 0u;
@@ -1866,24 +1859,49 @@ void write_phrase_stream_value(
     bits.write_prefix_code(cnt0.width, cnt0.code);
     bits.write_prefix_code(cnt0.width, cnt0.code);
 
-    for (const auto& tok : tokens) {
-        if (!tok.is_literal) {
-            bits.write_bit(0);
-            const std::uint8_t pid_raw[2] = {
-                static_cast<std::uint8_t>(tok.phrase_id & 0xFFu),
-                static_cast<std::uint8_t>((tok.phrase_id >> 8) & 0xFFu)
-            };
-            const CodeEntry pid = corpus.phrase_id_book.lookup(pid_raw, 2);
-            bits.write_prefix_code(pid.width, pid.code);
-        } else {
-            bits.write_bit(1);
-            for (std::uint8_t b : tok.utf8_bytes) {
-                const CodeEntry ce = corpus.literal_book.lookup(&b, 1);
-                bits.write_prefix_code(ce.width, ce.code);
+    std::string clean = normalize_optional(raw_text);
+    if (clean.empty() && !is_five_book) {
+        clean = empty_fallback.empty() ? "POI" : std::string(empty_fallback);
+    }
+
+    if (!clean.empty()) {
+        std::vector<std::string_view> parts;
+        std::size_t start = 0;
+        while (start <= clean.size()) {
+            std::size_t sp = clean.find(' ', start);
+            if (sp == std::string::npos) {
+                parts.emplace_back(clean.data() + start, clean.size() - start);
+                break;
             }
-            const std::uint8_t term = tok.has_more ? static_cast<std::uint8_t>(' ') : 0u;
-            const CodeEntry te = corpus.literal_book.lookup(&term, 1);
-            bits.write_prefix_code(te.width, te.code);
+            parts.emplace_back(clean.data() + start, sp - start);
+            start = sp + 1;
+        }
+        std::string tok;
+        for (std::size_t i = 0; i < parts.size(); ++i) {
+            const bool has_more = (i + 1) < parts.size();
+            tok.assign(parts[i]);
+            if (has_more) tok.push_back(' ');
+            auto it = corpus.phrase_id_map.find(tok);
+            if (it != corpus.phrase_id_map.end()) {
+                bits.write_bit(0);
+                const std::uint8_t pid_raw[2] = {
+                    static_cast<std::uint8_t>(it->second & 0xFFu),
+                    static_cast<std::uint8_t>((it->second >> 8) & 0xFFu)
+                };
+                const CodeEntry pid = corpus.phrase_id_book.lookup(pid_raw, 2);
+                bits.write_prefix_code(pid.width, pid.code);
+            } else {
+                bits.write_bit(1);
+                for (unsigned char b : parts[i]) {
+                    if (b != 0 && b != ' ') {
+                        const CodeEntry ce = corpus.literal_book.lookup(&b, 1);
+                        bits.write_prefix_code(ce.width, ce.code);
+                    }
+                }
+                const std::uint8_t term = has_more ? static_cast<std::uint8_t>(' ') : 0u;
+                const CodeEntry te = corpus.literal_book.lookup(&term, 1);
+                bits.write_prefix_code(te.width, te.code);
+            }
         }
     }
 
@@ -2152,9 +2170,6 @@ std::vector<std::uint32_t> build_master_pf_tmdb_to_file(
     std::set<int> cat_ids;
     cat_ids.insert(137);
 
-    std::vector<std::string> names(n);
-    std::vector<std::string> addresses(n);
-    std::vector<std::string> entry_roads(n);
     bool has_any_addr = false;
     bool has_any_road = false;
 
@@ -2174,18 +2189,22 @@ std::vector<std::uint32_t> build_master_pf_tmdb_to_file(
         const std::uint32_t scoped_cat_key = ((scope_idx + 1u) << 16) | (static_cast<std::uint32_t>(p.category_id) & 0xFFFFu);
         instate_cat_to_poi_keys[scoped_cat_key].push_back(assigned_key);
 
-        names[i] = p.name;
-        addresses[i] = normalize_optional(p.address_text);
-        entry_roads[i] = normalize_optional(p.entry_road_name);
-        if (!addresses[i].empty()) has_any_addr = true;
-        if (!entry_roads[i].empty()) has_any_road = true;
+        if (!has_any_addr && !normalize_optional(p.address_text).empty()) has_any_addr = true;
+        if (!has_any_road && !normalize_optional(p.entry_road_name).empty()) has_any_road = true;
     }
 
-    PhraseCorpus name_corpus = build_phrase_corpus(names, "Default", false);
+    PhraseCorpus name_corpus = build_phrase_corpus(
+        n, [&](std::size_t i) -> const std::string& { return raw_pois[pois[i].raw_idx].name; }, "Default", false);
     PhraseCorpus addr_corpus;
     PhraseCorpus road_corpus;
-    if (has_any_addr) addr_corpus = build_phrase_corpus(addresses, "", true);
-    if (has_any_road) road_corpus = build_phrase_corpus(entry_roads, "", true);
+    if (has_any_addr) {
+        addr_corpus = build_phrase_corpus(
+            n, [&](std::size_t i) -> const std::string& { return raw_pois[pois[i].raw_idx].address_text; }, "", true);
+    }
+    if (has_any_road) {
+        road_corpus = build_phrase_corpus(
+            n, [&](std::size_t i) -> const std::string& { return raw_pois[pois[i].raw_idx].entry_road_name; }, "", true);
+    }
 
     std::vector<std::vector<std::uint8_t>> cat_syms;
     cat_syms.reserve(cat_ids.size());
@@ -2284,8 +2303,8 @@ std::vector<std::uint32_t> build_master_pf_tmdb_to_file(
             const auto& p = raw_pois[pois[i].raw_idx];
             std::uint16_t m = 0x0087u;
             if (!p.phone_digits.empty()) m |= phone_mask_bit;
-            if (!addresses[i].empty()) m |= actual_addr_bit;
-            if (!entry_roads[i].empty()) m |= entry_road_bit;
+            if (has_any_addr && !normalize_optional(p.address_text).empty()) m |= actual_addr_bit;
+            if (has_any_road && !normalize_optional(p.entry_road_name).empty()) m |= entry_road_bit;
             register_mask(m);
         }
     }
@@ -2369,12 +2388,12 @@ std::vector<std::uint32_t> build_master_pf_tmdb_to_file(
             rec_spatial_keys[slot] = poi_spatial_keys[idx];
 
             const bool has_phone = !poi.phone_digits.empty();
-            const std::string& addr = addresses[idx];
-            const std::string& road = entry_roads[idx];
+            const bool has_addr = has_any_addr && !normalize_optional(poi.address_text).empty();
+            const bool has_road = has_any_road && !normalize_optional(poi.entry_road_name).empty();
             std::uint16_t mask = 0x0087u;
             if (has_phone) mask |= phone_mask_bit;
-            if (!addr.empty()) mask |= actual_addr_bit;
-            if (!road.empty()) mask |= entry_road_bit;
+            if (has_addr) mask |= actual_addr_bit;
+            if (has_road) mask |= entry_road_bit;
             const std::uint8_t selector = selector_by_mask.at(mask);
 
             rec_buf.clear();
@@ -2388,7 +2407,7 @@ std::vector<std::uint32_t> build_master_pf_tmdb_to_file(
             write_vlq_zigzag(rec_buf, d_lat2);
 
             LsbBitWriter bits;
-            write_phrase_stream_value(bits, name_corpus, name_corpus.per_poi_tokens[idx], false);
+            write_phrase_stream_value(bits, name_corpus, poi.name, "Default", false);
 
             const std::size_t colon = poi.scope.find(':');
             const std::string poi_country = (colon != std::string::npos) ? poi.scope.substr(0, colon) : poi.scope;
@@ -2410,11 +2429,11 @@ std::vector<std::uint32_t> build_master_pf_tmdb_to_file(
             const CodeEntry cat_code = cat_comp_book.lookup(cat_key_raw, 8);
             bits.write_prefix_code(cat_code.width, cat_code.code);
 
-            if (!addr.empty() && has_any_addr) {
-                write_phrase_stream_value(bits, addr_corpus, addr_corpus.per_poi_tokens[idx], true);
+            if (has_addr) {
+                write_phrase_stream_value(bits, addr_corpus, poi.address_text, "", true);
             }
-            if (!road.empty() && has_any_road) {
-                write_phrase_stream_value(bits, road_corpus, road_corpus.per_poi_tokens[idx], true);
+            if (has_road) {
+                write_phrase_stream_value(bits, road_corpus, poi.entry_road_name, "", true);
             }
 
             const std::vector<std::uint8_t> tail = bits.take_bytes();
@@ -3267,7 +3286,7 @@ PoiCompiler::Summary PoiCompiler::compile(
     write_bytes_to_file(tmdb_dir / profile.category_tree_filename(), build_category_tree(profile));
 
     const fs::path master_path = tmdb_dir / profile.master_tmdb_filename();
-    const std::vector<std::uint32_t> assigned_keys = build_master_pf_tmdb_to_file(
+    std::vector<std::uint32_t> assigned_keys = build_master_pf_tmdb_to_file(
         master_path, profile, fallback_country, fallback_state,
         s_micro, w_micro, n_micro, e_micro, master_inputs);
 
@@ -3280,6 +3299,58 @@ PoiCompiler::Summary PoiCompiler::compile(
     const std::string instate_entry = profile.instate_speller_filename();
     const std::string nearby_entry = profile.nearby_speller_filename();
     const std::string phone_entry = profile.phone_speller_filename();
+    const fs::path postings_tmp_path = tmdb_dir / "poi_postings_tmp.bin";
+
+    struct TmpPostingsHeader {
+        std::int32_t category_id;
+        std::uint32_t assigned_key;
+        std::int32_t lon_micro;
+        std::int32_t lat_micro;
+        std::uint32_t scope_len;
+        std::uint32_t name_len;
+        std::uint32_t phone_len;
+    };
+
+    if (poi_count > 0) {
+        std::ofstream spill_out(postings_tmp_path, std::ios::binary | std::ios::trunc);
+        if (!spill_out) {
+            throw std::runtime_error("Failed to open temp POI postings spill file: " + postings_tmp_path.string());
+        }
+        std::vector<char> io_buf(kIoChunkBytes);
+        spill_out.rdbuf()->pubsetbuf(io_buf.data(), static_cast<std::streamsize>(io_buf.size()));
+
+        for (std::size_t i = 0; i < poi_count; ++i) {
+            const auto& input = master_inputs[i];
+            const TmpPostingsHeader hdr{
+                input.category_id,
+                assigned_keys[i],
+                input.lon_micro,
+                input.lat_micro,
+                static_cast<std::uint32_t>(input.scope.size()),
+                static_cast<std::uint32_t>(input.name.size()),
+                static_cast<std::uint32_t>(input.phone_digits.size())
+            };
+            spill_out.write(reinterpret_cast<const char*>(&hdr), sizeof(hdr));
+            if (hdr.scope_len > 0) {
+                spill_out.write(input.scope.data(), hdr.scope_len);
+            }
+            if (hdr.name_len > 0) {
+                spill_out.write(input.name.data(), hdr.name_len);
+            }
+            if (hdr.phone_len > 0) {
+                spill_out.write(input.phone_digits.data(), hdr.phone_len);
+            }
+        }
+        spill_out.flush();
+        if (!spill_out) {
+            throw std::runtime_error("Failed writing temp POI postings spill file: " + postings_tmp_path.string());
+        }
+    }
+    std::vector<PoiInput>().swap(master_inputs);
+    std::vector<std::uint32_t>().swap(assigned_keys);
+#if defined(__GLIBC__)
+    malloc_trim(0);
+#endif
 
     // 1. In-state speller
     if (poi_count == 0) {
@@ -3292,23 +3363,51 @@ PoiCompiler::Summary PoiCompiler::compile(
         build_instate_speller_to_file(instate_entry, empty_grouped, tmdb_dir / instate_entry);
     } else {
         std::map<std::string, std::map<std::string, std::map<std::string, std::map<int, std::vector<SpellerPosting>>>>> grouped;
-        for (std::size_t i = 0; i < poi_count; ++i) {
-            const auto& input = master_inputs[i];
-            const std::size_t colon = input.scope.find(':');
-            const std::string c_part = (colon != std::string::npos) ? input.scope.substr(0, colon) : input.scope;
-            const std::string s_part = (colon != std::string::npos) ? input.scope.substr(colon + 1) : "NA";
-            grouped[c_part][profile.literal_lang][s_part][input.category_id].push_back({
-                encode_upper_compact(dict.sym_by_cp, input.name),
-                assigned_keys[i],
-                input.lon_micro,
-                input.lat_micro
-            });
+        {
+            std::ifstream spill_in(postings_tmp_path, std::ios::binary);
+            if (!spill_in) {
+                throw std::runtime_error("Failed to open temp POI postings spill file for instate: " + postings_tmp_path.string());
+            }
+            std::vector<char> io_buf(kIoChunkBytes);
+            spill_in.rdbuf()->pubsetbuf(io_buf.data(), static_cast<std::streamsize>(io_buf.size()));
+
+            std::string scratch_scope;
+            std::string scratch_name;
+            std::string scratch_phone;
+            for (std::size_t i = 0; i < poi_count; ++i) {
+                TmpPostingsHeader hdr{};
+                if (!spill_in.read(reinterpret_cast<char*>(&hdr), sizeof(hdr))) {
+                    throw std::runtime_error("Unexpected EOF reading temp POI postings spill file (instate)");
+                }
+                scratch_scope.resize(hdr.scope_len);
+                if (hdr.scope_len > 0 && !spill_in.read(scratch_scope.data(), hdr.scope_len)) {
+                    throw std::runtime_error("Unexpected EOF reading scope from temp POI postings spill file");
+                }
+                scratch_name.resize(hdr.name_len);
+                if (hdr.name_len > 0 && !spill_in.read(scratch_name.data(), hdr.name_len)) {
+                    throw std::runtime_error("Unexpected EOF reading name from temp POI postings spill file");
+                }
+                scratch_phone.resize(hdr.phone_len);
+                if (hdr.phone_len > 0 && !spill_in.read(scratch_phone.data(), hdr.phone_len)) {
+                    throw std::runtime_error("Unexpected EOF reading phone from temp POI postings spill file");
+                }
+
+                const std::size_t colon = scratch_scope.find(':');
+                const std::string c_part = (colon != std::string::npos) ? scratch_scope.substr(0, colon) : scratch_scope;
+                const std::string s_part = (colon != std::string::npos) ? scratch_scope.substr(colon + 1) : "NA";
+                grouped[c_part][profile.literal_lang][s_part][hdr.category_id].push_back({
+                    encode_upper_compact(dict.sym_by_cp, scratch_name),
+                    hdr.assigned_key,
+                    hdr.lon_micro,
+                    hdr.lat_micro
+                });
+            }
         }
         build_instate_speller_to_file(instate_entry, grouped, tmdb_dir / instate_entry);
     }
-    for (auto& inp : master_inputs) {
-        std::string().swap(inp.scope);
-    }
+#if defined(__GLIBC__)
+    malloc_trim(0);
+#endif
 
     // 2. Nearby speller
     NearbyBuildResult nearby_res;
@@ -3327,44 +3426,102 @@ PoiCompiler::Summary PoiCompiler::compile(
         } else {
             std::vector<SpellerPosting> all_nearby;
             all_nearby.reserve(poi_count);
-            for (std::size_t i = 0; i < poi_count; ++i) {
-                const auto& input = master_inputs[i];
-                const std::uint32_t idx32 = static_cast<std::uint32_t>(i);
-                by_cat[input.category_id].push_back(idx32);
-                for (int anc : ancestor_groups_for_category_id(input.category_id)) {
-                    by_cat[anc].push_back(idx32);
+            {
+                std::ifstream spill_in(postings_tmp_path, std::ios::binary);
+                if (!spill_in) {
+                    throw std::runtime_error("Failed to open temp POI postings spill file for nearby: " + postings_tmp_path.string());
                 }
-                all_nearby.push_back({
-                    encode_upper_compact(dict.sym_by_cp, input.name),
-                    assigned_keys[i],
-                    input.lon_micro,
-                    input.lat_micro
-                });
+                std::vector<char> io_buf(kIoChunkBytes);
+                spill_in.rdbuf()->pubsetbuf(io_buf.data(), static_cast<std::streamsize>(io_buf.size()));
+
+                std::string scratch_scope;
+                std::string scratch_name;
+                std::string scratch_phone;
+                for (std::size_t i = 0; i < poi_count; ++i) {
+                    TmpPostingsHeader hdr{};
+                    if (!spill_in.read(reinterpret_cast<char*>(&hdr), sizeof(hdr))) {
+                        throw std::runtime_error("Unexpected EOF reading temp POI postings spill file (nearby)");
+                    }
+                    scratch_scope.resize(hdr.scope_len);
+                    if (hdr.scope_len > 0 && !spill_in.read(scratch_scope.data(), hdr.scope_len)) {
+                        throw std::runtime_error("Unexpected EOF reading scope from temp POI postings spill file (nearby)");
+                    }
+                    scratch_name.resize(hdr.name_len);
+                    if (hdr.name_len > 0 && !spill_in.read(scratch_name.data(), hdr.name_len)) {
+                        throw std::runtime_error("Unexpected EOF reading name from temp POI postings spill file");
+                    }
+                    scratch_phone.resize(hdr.phone_len);
+                    if (hdr.phone_len > 0 && !spill_in.read(scratch_phone.data(), hdr.phone_len)) {
+                        throw std::runtime_error("Unexpected EOF reading phone from temp POI postings spill file");
+                    }
+
+                    const std::uint32_t idx32 = static_cast<std::uint32_t>(i);
+                    by_cat[hdr.category_id].push_back(idx32);
+                    for (int anc : ancestor_groups_for_category_id(hdr.category_id)) {
+                        by_cat[anc].push_back(idx32);
+                    }
+                    all_nearby.push_back({
+                        encode_upper_compact(dict.sym_by_cp, scratch_name),
+                        hdr.assigned_key,
+                        hdr.lon_micro,
+                        hdr.lat_micro
+                    });
+                }
             }
             nearby_res = build_nearby_speller_to_file(
                 nearby_entry, tmdb_dir / nearby_entry, all_nearby, by_cat, s_micro, w_micro, n_micro, e_micro);
         }
     }
-    for (auto& inp : master_inputs) {
-        std::string().swap(inp.name);
-    }
+#if defined(__GLIBC__)
+    malloc_trim(0);
+#endif
 
     // 3. Phone speller
     {
         std::vector<SpellerPosting> phone_postings;
-        for (std::size_t i = 0; i < poi_count; ++i) {
-            const auto& input = master_inputs[i];
-            if (!input.phone_digits.empty()) {
-                auto dsyms = encode_phone_digits_compact(dict.sym_by_cp, input.phone_digits);
-                if (!dsyms.empty()) {
-                    phone_postings.push_back({
-                        std::move(dsyms),
-                        assigned_keys[i],
-                        input.lon_micro,
-                        input.lat_micro
-                    });
+        if (poi_count > 0) {
+            std::ifstream spill_in(postings_tmp_path, std::ios::binary);
+            if (!spill_in) {
+                throw std::runtime_error("Failed to open temp POI postings spill file for phone: " + postings_tmp_path.string());
+            }
+            std::vector<char> io_buf(kIoChunkBytes);
+            spill_in.rdbuf()->pubsetbuf(io_buf.data(), static_cast<std::streamsize>(io_buf.size()));
+
+            std::string scratch_scope;
+            std::string scratch_name;
+            std::string scratch_phone;
+            for (std::size_t i = 0; i < poi_count; ++i) {
+                TmpPostingsHeader hdr{};
+                if (!spill_in.read(reinterpret_cast<char*>(&hdr), sizeof(hdr))) {
+                    throw std::runtime_error("Unexpected EOF reading temp POI postings spill file (phone)");
+                }
+                scratch_scope.resize(hdr.scope_len);
+                if (hdr.scope_len > 0 && !spill_in.read(scratch_scope.data(), hdr.scope_len)) {
+                    throw std::runtime_error("Unexpected EOF reading scope from temp POI postings spill file (phone)");
+                }
+                scratch_name.resize(hdr.name_len);
+                if (hdr.name_len > 0 && !spill_in.read(scratch_name.data(), hdr.name_len)) {
+                    throw std::runtime_error("Unexpected EOF reading name from temp POI postings spill file (phone)");
+                }
+                scratch_phone.resize(hdr.phone_len);
+                if (hdr.phone_len > 0 && !spill_in.read(scratch_phone.data(), hdr.phone_len)) {
+                    throw std::runtime_error("Unexpected EOF reading phone from temp POI postings spill file (phone)");
+                }
+                if (!scratch_phone.empty()) {
+                    auto dsyms = encode_phone_digits_compact(dict.sym_by_cp, scratch_phone);
+                    if (!dsyms.empty()) {
+                        phone_postings.push_back({
+                            std::move(dsyms),
+                            hdr.assigned_key,
+                            hdr.lon_micro,
+                            hdr.lat_micro
+                        });
+                    }
                 }
             }
+            spill_in.close();
+            std::error_code ec;
+            fs::remove(postings_tmp_path, ec);
         }
         if (phone_postings.empty()) {
             phone_postings.push_back({
@@ -3374,6 +3531,9 @@ PoiCompiler::Summary PoiCompiler::compile(
         }
         build_phone_speller_to_file(phone_entry, tmdb_dir / phone_entry, phone_postings);
     }
+#if defined(__GLIBC__)
+    malloc_trim(0);
+#endif
 
     // 4. Locale PI TMDBs
     for (const std::string& lang : profile.locale_dirs) {
